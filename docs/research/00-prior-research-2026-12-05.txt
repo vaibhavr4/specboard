@@ -1,0 +1,539 @@
+Open-Source Live Voice-and-Drawing Agents 
+
+ Research read 5 Dec 2026 GitHub · Devpost · Show HN · arXiv 
+
+ Can an agent talk + draw a design live, and take your questions?
+
+ Most entries checked live on 5 Dec 2026. Entries not checked live, or not proven open source, are flagged in their cards. Links go to the repo or page named.
+
+ NO
+
+ No open-source product does the full spec-review loop.
+
+ The loop is: agent holds a spec + code → talks and draws the design → you interrupt by voice → agent answers and changes the drawing → spec file updates live.
+
+ No product found does all five steps. The field splits in two halves. No one has joined them.
+
+ The gap, drawn
+
+ Half 1 — Talks + draws
+
+ ✓ Live voice. Barge-in works.
+
+ ✓ Draws while it talks.
+
+ ✗ No spec. No code.
+
+ ✗ No file that stays and updates.
+
+ Lumina · Realtime Whiteboard · AI Slate · ALISA · Markr
+
+ Half 2 — Living design file
+
+ ✗ No voice at all. Text chat only.
+
+ ✓ Reads code + docs.
+
+ ✓ File lives in the repo. Versioned.
+
+ ✓ Agent sees the canvas and fixes it.
+
+ Next AI Draw.io · yctimlin/mcp_excalidraw · drawloop
+
+ ↓   nothing joins them yet   ↓
+
+ What would change the answer
+
+ A public repo for AI Slate or ALISA. Or a voice mode added to an MCP canvas project.
+
+ Tap through the loop you want
+
+ Tap a step. See who does it today.
+
+ 1 
+ 2 
+ 3 
+ 4 
+ 5 
+
+ ← Back 
+ Next step → 
+
+ Find a product
+
+ All 
+ Voice + draw 
+ Living file, no voice 
+ Building blocks 
+ Not open source 
+
+ 1 — Talks and draws live
+
+ Agent presents. You can interrupt. All are tutors or blank-canvas tools. None reads a spec + code and keeps a living file.
+
+ Lumina AI
+
+ PARTLY — closest verified presenter 
+
+ Repo verified live 5 Dec 2026 · 4 stars · 0 forks · 30 commits · made 12 Mar 2026
+
+ Licence: None. No LICENSE file. Words in README: “educational and personal use”. That is not an open-source licence. Treat as source-available.
+
+ Voice: Gemini Live. Two agents — Voice Manager ( gemini-2.5-flash-native-audio ) + Canvas Agent. Full-duplex.
+
+ Canvas: Excalidraw. React 19 + TypeScript + Vite. No backend.
+
+ Reads: PDF only. No code. Living file: No. Session canvas only.
+
+ Run: Needs Gemini / Vertex key. npm run dev → 127.0.0.1:5173. Note: README clone URL is stale — it says Lumina , repo is Lumina-AI .
+
+ Repo · Devpost · How it was built 
+
+ Realtime Whiteboard
+
+ PARTLY — best shape for SWE work 
+
+ Repo verified live 5 Dec 2026 · 5 stars · 4 forks · 62 commits · made 9 Nov 2025
+
+ Licence: MIT ✓
+
+ Voice: OpenAI Realtime over WebRTC. Full-duplex. Semantic VAD, high eagerness.
+
+ Canvas: tldraw. Tools: draw, connect, delete, add text. 6 infra parts. GPT-5-mini gives async tips.
+
+ How it works: You speak an architecture. Agent draws it and speaks. Agent presents a design while talking.
+
+ Reads: Nothing. Living file: None stated. No save / export.
+
+ Run: cd frontend; npm install; npm run dev → localhost:3000. Paste OpenAI key in the browser.
+
+ Repo 
+
+ AI Slate
+
+ NO — open-source status not proven 
+
+ Devpost 7 Mar 2026 · Live-browser check 5 Dec 2026: no repo link on Devpost. No repo found by search.
+
+ Do not call it open source. 
+
+ Voice: Gemini Live. Full interruption claimed. PCM 16 kHz in / 24 kHz out. FastAPI WebSocket bridge.
+
+ Canvas: tldraw. React 19 + Vite. Tools: write text, draw shape + text, draw SVG, undo.
+
+ Reads: None stated. Living file: Supabase notebooks. Not a versioned spec file.
+
+ Devpost · Demo (load not checked in this run) 
+
+ ALISA
+
+ NO — no repo linked 
+
+ Devpost 14 Mar 2026 · Live-browser check 5 Dec 2026: no repo linked on Devpost.
+
+ Voice: Gemini Live gemini-2.5-flash-native-audio-preview . Barge-in. Camera at 1 FPS.
+
+ Canvas: Next.js 16. Excalidraw + markdown / KaTeX / Mermaid board. 15 tools.
+
+ Reads: Yes — best doc read in this group. Document RAG over PDF / DOCX (Docling, Voyage AI, Pinecone, OpenAI embeddings). No code. No living spec file.
+
+ Devpost · Demo 
+
+ StepWise Tutor
+
+ NO — demo only, no repo linked 
+
+ Devpost 23 Feb 2026 · Live-browser check 5 Dec 2026: no repo linked.
+
+ Voice: Gemini 2.5 Flash Live via Google ADK. FastAPI + Cloud Run. Can be cut off mid-sentence. Board updates sync ~300 ms into spoken audio.
+
+ Canvas: React + TypeScript + KaTeX blackboard. Math tutor only.
+
+ Devpost · Demo 
+
+ Markr
+
+ NO for SWE — science tutor 
+
+ Repo verified live 5 Dec 2026 · 0 stars · 0 forks · 112 commits · made 28 Nov 2026 · HackSheffield11
+
+ Licence: Not proven. No licence field in GitHub data. No LICENSE file in root list.
+
+ Voice: Gemini Live voice tutoring with synced canvas notes. Canvas: tldraw.
+
+ Scope: Physics sims only — pendulum, gears, spring, Dijkstra. Local-first. .markr.json export.
+
+ Run: Needs GEMINI_API_KEY , Node 22+. Note: README quickstart clones a different repo ( hacksheff.git ) — stale.
+
+ Repo · Devpost · Demo (load not checked) 
+
+ MathBoard · SPARK Learn · CloudTutor
+
+ PARTLY — repo status not checked live 
+
+ MathBoard (Devpost 5 Mar 2026): Dual model — Gemini Live for voice + board, gemini-2.5-flash-lite for text/image. Barge-in. HTML5 Canvas. 6 draw tools. Firestore. PDF export. Live Devpost check was not done — do not say it has no repo. 
+
+ SPARK Learn (13 Mar 2026): Gemini Live + ADK, FastAPI. It acts first — it notes repeated erasing / silence. React + Vite + HTML5 Canvas, 3 layers, 9 tools, snapshot every 4 s. Live check not done. 
+
+ CloudTutor (18 Feb 2026): Gemini Live via ADK. Next.js + Python. Guided doc walk-throughs. No whiteboard — voice + docs only. Not a draw-and-talk product. Live check not done. 
+
+ MathBoard · SPARK · CloudTutor 
+
+ Also noted — repo not checked
+
+ AI Live Tutor — Devpost only. Repo not checked.
+
+ Whiteboard — Devpost 18 Mar 2026. Gemini Live, KaTeX whiteboard, FastAPI + SQLite. Repo not checked.
+
+ AI Live Tutor · Whiteboard 
+
+ 2 — You drive, agent draws. No agent voice back.
+
+ Agent Draw — ritza-co
+
+ NO — no spoken reply, no barge-in 
+
+ Repo verified live 5 Dec 2026 · 27 stars · 1 fork · 22 commits · made 24 Jun 2026
+
+ Licence: Own source MIT per README / LICENSE.md. Word fix: tldraw SDK itself is not open source — it needs a licence key for production (free 100-day trial / free hobby licence with watermark / paid).
+
+ Voice: Not live voice. You drag a box, speak, Mic records. Mistral Voxtral writes it down via a Cloudflare Worker. Then the agent draws. Queue is first-in, first-out.
+
+ Run: Needs MISTRAL_API_KEY + OPENROUTER_API_KEY . npm run dev → localhost:5173.
+
+ Repo · Demo · Show HN · Write-up 
+
+ jev-canvas
+
+ NO — voice commands only 
+
+ Repo verified live 5 Dec 2026 · 25 stars · 3 forks · MIT · 1 commit (squashed) · made 19 Sep 2026
+
+ Voice: Web Speech API, Chrome / Edge only. Plus fingertip tracking (MediaPipe). Jev model via OpenRouter. Claim: ~350 ms per word. README measured 300–550 ms per decision.
+
+ Does: Create / move / delete / recolour / resize / duplicate / clear / undo. 12 shapes, 13 colours. No agent voice. No presenter.
+
+ Run: Node 22.12+, OpenRouter key with alpha Decisions API access. → 127.0.0.1:5183. No hosted demo — README states a tldraw licence watermark issue.
+
+ Note: old directory lists conflict on stars (3 and 19 on 22 Sep 2026). Use the 5 Dec 2026 live figure: 25.
+
+ Repo 
+
+ DrawDash
+
+ NO — you present, it helps 
+
+ Repo verified live 5 Dec 2026 · 9 stars · 3 forks · MIT · 97 commits · made 18 Oct 2025
+
+ Paper: arXiv 2512.01234, sent 1 Dec 2025, v2 2 Dec 2025. Authors: Suveen Ellawela, Sashenka Gamage, Dinithi Dissanayake (NUS / PolyU).
+
+ Voice: Speech is written down only. No spoken reply. No barge-in. tldraw + Gemini 2.5 Flash Image. TAB-completion model suggests next parts.
+
+ Note: Early research build. No formal test. README clone URL says foloup/drawdash — stale / renamed org.
+
+ Repo · Paper 
+
+ Live Diagrammer + Meetboard
+
+ NO — listens, does not present 
+
+ Live Diagrammer: Built 12 Sep 2026, AI Tinkerers Seattle, by Charles Parker and James Dominguez. Chrome extension + Node server hears a Google Meet call. OpenAI Realtime gpt-live-transcribe per channel, gpt-4.1-mini pulls facts, React Flow board. Test: 3/3 segments matched, F1 0.93 / 0.91 / 0.89 on a recorded take; 57% [41%, 72%] on 35 AMI segments.
+
+ Repo: NOT FOUND. No repo link in the entry. Search on 5 Dec 2026 found only the entry / showcase pages. The entry states “The cases accumulate in the repo” but gives no URL. Do not cite a repo.
+
+ Meetboard (separate project): Chrome extension reads Meet captions — no audio. Claude Sonnet 5.5, FastAPI on a Raspberry Pi, Excalidraw board, ~9 s per update. It does read listed repos / code and saves .excalidraw files. No repo link on the page. Open-source status is not clear.
+
+ Live Diagrammer entry · Meetboard 
+
+ Drawcast
+
+ NO — video, not live 
+
+ Repo verified live 5 Dec 2026 · 108 stars · 20 forks · MIT · 167 commits · made 24 Nov 2026
+
+ Model writes a short script: say + do , with phrase cues. An animated Excalidraw-style board plays in ChatGPT / Claude chat. Captions are read by browser text-to-speech. MP4 export in the browser.
+
+ No voice in. No cut-in. No live fix of a spec. Good for a finished explainer video. Not for a live review.
+
+ Old counts of 14–16 stars for gaojude/drawcast are replaced by the 5 Dec 2026 live figure for the merged repo.
+
+ Repo · Site 
+
+ 3 — Living design file. No voice.
+
+ These do the second half well. All are text / chat driven.
+
+ Next AI Draw.io
+
+ PARTLY — best file half 
+
+ Repo verified live 5 Dec 2026 · 37,370 stars · 3,853 forks · 935 commits · 21 releases · made 23 Mar 2025
+
+ Licence: Apache-2.0 ✓
+
+ Voice: None. Text chat + MCP server @next-ai-drawio/mcp-server .
+
+ Canvas: Real draw.io. Version history. Living file: YES — .drawio file, versioned, can live in a repo.
+
+ Reads: Yes — Terraform / CDK / CloudFormation, code, docs. Screenshot self-check. 25 model providers. Key stays in the browser.
+
+ Run: Self-host npm run dev → localhost:6002, Docker, Vercel / Cloudflare.
+
+ Repo · Demo 
+
+ yctimlin / mcp_excalidraw
+
+ PARTLY — best Excalidraw file half 
+
+ Repo verified live 5 Dec 2026 · 2,720 stars · 310 forks · MIT · 126 commits · made 16 Mar 2025 · Package v2.2.0
+
+ MCP server (27 tools) + CLI + agent skill. Live Excalidraw canvas with real-time sync → 127.0.0.1:3000.
+
+ Agent takes a screenshot of its own work and fixes it. Living file: YES — .excalidraw export as a repo file, byte-stable exports. Mermaid change. Named snapshots. Headless render. Many agents can share one canvas.
+
+ Core drawing runs on your machine (Node ≥ 20). No API keys or accounts for core drawing.
+
+ This replaces an older count of 474 stars from a second source.
+
+ Repo 
+
+ drawloop
+
+ PARTLY — closest loop, minus voice 
+
+ Repo verified live 5 Dec 2026 · 0 stars · 0 forks · MIT · 14 commits · made 28 Nov 2026
+
+ Live Excalidraw board + chat panel. MCP / CLI. Agent poll returns your notes + canvas edits as sentences.
+
+ Living file: YES — boards are .excalidraw files in the repo. ELK layout. Icon sets. Local → 127.0.0.1:4747, npm install -g drawloop .
+
+ Very early — 0 stars.
+
+ Repo 
+
+ Excalidraw MCP — official
+
+ NO for the loop — one-shot only 
+
+ Repo verified live 5 Dec 2026 · 5,729 stars · 554 forks · MIT · 76 commits · made 4 Feb 2026
+
+ Remote: mcp.excalidraw.com/mcp . Tools: read_me + create_view . Streams a diagram with camera control + full-screen edit in Claude / ChatGPT / VS Code.
+
+ No voice. One prompt → one diagram. Not a live loop.
+
+ Repo 
+
+ tldraw MCP App + agent-template
+
+ NO — text chat canvas 
+
+ Word fix: tldraw SDK is source-available with its own licence. It is not permissive open source.
+
+ MCP App: Full tldraw canvas inside Claude / Cursor chats. Agent draws, you edit, agent sees your edits. Tools: search / exec / save_checkpoint / read_checkpoint . Free, no account. Code is in the tldraw/tldraw monorepo, apps/mcp-app . Monorepo ~51.5k stars (GStars, Nov 2026).
+
+ agent-template: Repo verified live 5 Dec 2026 · 40 stars · 7 forks · MIT · 53 commits · made 17 Sep 2025. Chat panel + Cloudflare Worker. Anthropic / OpenAI / Google / OpenRouter. Create / update / delete shapes. Screenshots + shape data as context. Agent Draw is built on it. No voice built in.
+
+ tldraw post · agent-template repo 
+
+ Official draw.io MCP
+
+ PARTLY — read with care 
+
+ Repo found via search README. Not opened live. Hosted MCP App renders in Claude / ChatGPT / VS Code / Cursor. Tool server: npx @drawio/mcp . Claude Code plugin exists.
+
+ Mostly one-way: opens XML / CSV / Mermaid in the editor. It does not read back hand edits — stated in the Next AI Draw.io comparison.
+
+ Licence: not confirmed. Check before you claim one. 
+
+ Repo 
+
+ Code → diagram, no voice, no presenter
+
+ repo2diagram — reads the real import graph, a model labels parts, --watch serves a live diagram at 127.0.0.1:8484 that redraws on each save, -o ARCHITECTURE.md Mermaid export, GitHub Action. Found via search 5 Dec 2026. Not opened live. Repo 
+
+ GitDiagram — MIT, self-hostable. Model reads a repo and draws the system. Per a dev.to comparison, Oct 2026. Not opened live. 
+
+ Slatebox architecture-action — free, MIT GitHub Action. Posts a Mermaid diagram of what each PR changes. Per docs.slatebox.com. Not opened live. 
+
+ 4 — Building blocks
+
+ Figma canvas servers — text agent → live Figma
+
+ No voice in any of them. Figma can act as the living design file.
+
+ Server Stars Note 
+
+ Figma Console MCP 
+ MIT · verified live 5 Dec 2026 3,547
+ 319 forks · 730 commits · made 5 Oct 2025 158 tools. Writes parts / frames / variables. FigJam boards that redraw in place. Code → design-system pull. Version history. 
+
+ Figwright 
+ MIT · verified live 5 Dec 2026 1,657
+ 107 forks · 532 commits · made 18 Jun 2026 Free two-way, 147 tools. Reads + writes canvas, FigJam links, Figma Draw paths. Local relay 127.0.0.1:3055. README case: “Build a pricing section in Figma from this spec.” 
+
+ TalkToFigma 
+ MIT · not opened live ~7,135
+ Snapshot 28 Nov 2026 Bun + WebSocket + Figma plugin. Reads / changes designs by code. 
+
+ Mokido / Figma MCP Bridge 
+ MIT per second sources · not opened live Conflict — not settled Old repo: 986 stars, 25 Nov 2026 (second source). AllMCPs list states the source repo has 2 stars — that looks like the new repo. npx mokido , WebSocket :8765, PNG back for self-check. 
+
+ Framelink 
+ MIT · not opened live 16,378
+ 24 Jun 2026 / 16.4k 2 Dec 2026 Read-only — design → code. Not canvas drawing. Listed here so it is not mixed up with the writers. 
+
+ Voice frameworks — no canvas
+
+ Full-duplex voice, barge-in, and tool calls are solved here. The missing part is wiring them to a canvas agent that holds spec + code.
+
+ Pipecat — BSD-2-Clause. ~17,300 stars, 18 Nov 2026 (second source, not opened live ). Python pipeline: speech-to-text / model / text-to-speech. Daily / LiveKit / WebSocket / Twilio. Cut-in + voice activity check. v1.16.0 12 Nov 2026, v1.17.0 22 Nov 2026. Pipecat Cloud $0.01/min. Repo 
+
+ LiveKit Agents — Apache-2.0. ~15,300 stars, 13 Nov 2026 (second source, not opened live ). Python + Node. LiveKit WebRTC rooms, SIP, turn check, MCP tools, self-hosted media server. Cloud: Build free, Ship $50/mo. Repo 
+
+ OpenAI Agents SDK — MIT. ~30k stars, 14 Oct 2026 (second source, per Forasoft comparison; not opened live ).
+
+ Google ADK + Gemini Live demos — ADK is the framework behind StepWise / SPARK / CloudTutor. google-gemini/demolab : Apache-2.0, trial build, made 20 Oct 2026, 943 stars Nov 2026 (second source) — skills only, not a whiteboard product.
+
+ The stack you can build today
+
+ 1 · Voice
+ Pipecat or LiveKit Agents.
+ Or Gemini Live / OpenAI Realtime direct — Realtime Whiteboard already does that.
+
+ 2 · Canvas + file
+ yctimlin/mcp_excalidraw or Next AI Draw.io.
+ Or tldraw agent-template if you want tldraw.
+
+ 3 · Spec + code
+ ALISA doc-RAG pattern for specs (PDF / DOCX) + the coding agent's repo access for code.
+ drawloop gives the closest edit loop: boards are repo files + poll for human edits.
+
+ Least work first step
+
+ Fork Realtime Whiteboard — it already has voice + tldraw drawing — and add spec / code read plus a save of the board.
+
+ Or put a Pipecat / LiveKit voice layer on yctimlin/mcp_excalidraw or Next AI Draw.io — they already have the file and the agent-sees-canvas loop.
+
+ 5 — Not open source
+
+ Listed so the line is clear. Do not treat these as open source.
+
+ Design Round — closest paid match, wrong way round
+
+ Live voice + shared whiteboard system-design practice. The AI reads what you draw and cuts in while you draw. 5 cases. 18–25 min live phase + a feedback report.
+
+ Direction is flipped: you present, the AI asks. Not the agent presenting a spec to you.
+
+ Price: Private beta. 3 interviews free, no card. Free in the beta. No public paid price found.
+
+ designround.io 
+
+ Skillora · devinterview.ai · SysRound · OphyAI
+
+ Skillora AI tutor — tutor with whiteboard. Premium $20/mo with no limit on mocks. Ultimate $40/mo adds the AI tutor (whiteboard) + system design + video. Read 10 Nov 2026. Price moves a lot — other second sources state $30 / $60 / $100 at other dates. Use the 10 Nov 2026 figure and note that it moves. Pricing 
+
+ devinterview.ai — voice + whiteboard system-design mock, 45 min. First free. $19.99/mo, $49.99/qtr, $99.99/yr with no limit. Page 
+
+ SysRound — voice AI “Alex”, shared whiteboard, 45 / 60-min mocks, scorecard. 2 free 45-min rounds in beta, then $29/round, $99/5, $199/12. No subscription. Site 
+
+ OphyAI — built-in Excalidraw board, voice interviewer, scorecard. System Design Premium $59/mo (500 credits; live copilot 30 credits/session, mock round 20 credits). Pro $29/mo, no system design. Page · Pricing 
+
+ Thita.ai — system-design mock, $14.99/mo / $75/yr Pro. EngMock — $15 credit packs / $9.99/mo with no limit on your own API key. Both found in this research, not in the first list.
+
+ Figma official MCP server
+
+ Write to canvas is in beta on paid plans. Remote: mcp.figma.com/mcp .
+
+ Seats: Pro Full $16/mo, Dev $12/mo. View / Collab: 20 calls/mo. Full / Dev Pro: 200/day.
+
+ Not open source.
+
+ Docs 
+
+ Quick check table
+
+ Stars read 5 Dec 2026 unless a date is stated. “Verified live” means the repo page was opened that day.
+
+ On a small screen the Licence and Stars columns hide here — both are in each card above.
+
+ Product Licence Stars Live voice? Reads spec / code? Living file? Fit 
+
+ Lumina AI None 4 Yes PDF only No Poor 
+
+ Realtime Whiteboard MIT 5 Yes No No Best shape, no context 
+
+ Markr Not proven 0 Yes No .markr.json Poor — science 
+
+ Agent Draw MIT* 27 No No No Poor 
+
+ jev-canvas MIT 25 No No No Poor 
+
+ DrawDash MIT 9 No No No Poor 
+
+ Drawcast MIT 108 No Via prompt MP4 Poor — not live 
+
+ Next AI Draw.io Apache-2.0 37,370 No Yes Yes .drawio Best file half 
+
+ yctimlin/mcp_excalidraw MIT 2,720 No Via agent Yes .excalidraw Best Excalidraw half 
+
+ drawloop MIT 0 No Repo files Yes .excalidraw Closest loop minus voice 
+
+ Excalidraw MCP (official) MIT 5,729 No No No Poor — one-shot 
+
+ tldraw agent-template MIT 40 No No No Starter only 
+
+ Figma Console MCP MIT 3,547 No Code → design system Figma file Canvas half only 
+
+ Figwright MIT 1,657 No Via agent Figma file Canvas half only 
+
+ * Agent Draw: own source MIT per README. tldraw SDK needs its own licence key for production. tldraw MCP App: tldraw licence, ~51.5k stars for the monorepo, checkpoints only — fit poor.
+
+ AI Slate / StepWise / ALISA: Gemini Live = yes, agent presents = yes, living file = no, open-source fit = not proven. Live Diagrammer: hears speech only, no presenting agent, no repo found.
+
+ What no source could confirm
+
+ MathBoard, CloudTutor, SPARK Learn: no repo link in the Devpost text. The live “Try it out” check was not done. They may have repos. Do not state they have none.
+
+ AI Slate, StepWise, ALISA: live check states no repo linked on Devpost. A repo could still exist in a place that was not linked. Search found none.
+
+ Live Diagrammer: no repo found in any place. The entry hints a repo exists but gives no URL.
+
+ Markr licence: no licence field, no LICENSE file in the root list. Not proven.
+
+ Lumina licence: no LICENSE file. README words are not an open-source licence.
+
+ Mokido stars: two counts conflict and were not settled. Repo not opened live.
+
+ TalkToFigma, Framelink, Pipecat, LiveKit Agents, OpenAI Agents SDK, draw.io MCP, repo2diagram, GitDiagram, Slatebox: taken from second sources / lists. Repos not opened live in this run. Star counts are snapshots.
+
+ Last commit dates: commit counts and made-on dates were taken where shown. Exact last-commit dates were not taken for most repos. Last activity is not settled unless a count / date is stated.
+
+ Demos: AI Slate and Markr demo URLs are as published. Load was not checked in this run.
+
+ Word fixes
+
+ “Open source” ≠ “code you can see.” Lumina has no licence. Markr has no proven licence. Without a licence, do not call it open source.
+
+ tldraw is not permissive open source. Its SDK has its own licence and needs a key for production. Tools built on it can be MIT for their own code and still need that key.
+
+ “Voice” ≠ “live voice.” Agent Draw, jev-canvas, and DrawDash write speech down and then act. They do not talk back live and cannot be cut off mid-sentence.
+
+ Sources
+
+ All read 5 Dec 2026 unless a date is stated in the card above.
+
+ GitHub — verified live: Lumina-AI , markr , Agent Draw , jev-canvas , drawdash , realtime-whiteboard , drawcast.me , next-ai-draw-io , agent-template , excalidraw-mcp , drawloop , figma-console-mcp , figwright , mcp_excalidraw 
+
+ Devpost: AI Slate , Lumina , StepWise , ALISA , MathBoard , CloudTutor , SPARK , Markr 
+
+ arXiv: 2512.01234 — DrawDash 
+
+ AI Tinkerers: Live Diagrammer entry 
+
+ Paid / not open source: Design Round , Skillora pricing , devinterview.ai , SysRound , OphyAI , Figma MCP docs 
+
+ Demos: AI Slate , StepWise , ALISA , Markr , Agent Draw , Next AI Draw.io 
+
+ Other: drawcast.me , tldraw — text is not enough , Show HN — Agent Draw , Meetboard 
+
+ No sign-ins, payments, or form sends were made in this research.

@@ -1,0 +1,261 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { createServer, request as httpRequest, type Server } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import WebSocket from 'ws';
+import { startDaemon, type Daemon } from '../src/daemon/server.js';
+
+const TOKEN = 'test-token-test-token-test-token-test-token';
+const KEY = 'SECRET-UPSTREAM-KEY';
+
+let daemon: Daemon, base: string, port: number, dir: string, web: string;
+let stt: Server, tts: Server, hook: Server;
+const seen = { sttAuth: '' as string | undefined, hook: [] as any[], hookAuth: '' as string | undefined };
+let ttsStatus = 200;
+
+const listen = (s: Server) => new Promise<number>((r) => s.listen(0, '127.0.0.1', () => r((s.address() as any).port)));
+const api = (path: string, init: RequestInit = {}) =>
+  fetch(`${base}${path}`, { ...init, headers: { authorization: `Bearer ${TOKEN}`, ...(init.headers as object) } });
+const tool = async (name: string, args: object = {}) => {
+  const r = await api(`/api/tools/${name}`, { method: 'POST', body: JSON.stringify(args), headers: { 'content-type': 'application/json' } });
+  return { status: r.status, body: (await r.json()) as any };
+};
+const connect = (board = 'main', opts: { token?: string | null; origin?: string } = {}) =>
+  new Promise<{ ws: WebSocket; msgs: any[] }>((resolve, reject) => {
+    const q = new URLSearchParams({ board });
+    if (opts.token !== null) q.set('token', opts.token ?? TOKEN);
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?${q}`, { origin: opts.origin });
+    const msgs: any[] = [];
+    ws.on('message', (d) => msgs.push(JSON.parse(d.toString())));
+    ws.once('open', () => resolve({ ws, msgs }));
+    ws.once('unexpected-response', (_req, res) => reject(new Error(`HTTP ${res.statusCode}`)));
+    ws.once('error', reject);
+  });
+const until = async (cond: () => boolean, ms = 2000) => { const t0 = Date.now(); while (!cond()) { if (Date.now() - t0 > ms) throw new Error('timeout'); await new Promise((r) => setTimeout(r, 10)); } };
+const rawGet = (path: string, headers: Record<string, string>) => new Promise<number>((resolve, reject) => {
+  const req = httpRequest({ host: '127.0.0.1', port, path, headers }, (res) => { res.resume(); resolve(res.statusCode ?? 0); });
+  req.on('error', reject); req.end();
+});
+
+beforeAll(async () => {
+  stt = createServer((req, res) => {
+    seen.sttAuth = req.headers.authorization;
+    req.resume();
+    req.on('end', () => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ text: '  hello board  ' })); });
+  });
+  tts = createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      if (ttsStatus !== 200) { res.statusCode = ttsStatus; res.end(`upstream secret detail ${KEY}`); return; }
+      res.setHeader('content-type', 'audio/mpeg'); res.end(Buffer.from('ID3-fake-audio'));
+    });
+  });
+  hook = createServer((req, res) => {
+    seen.hookAuth = req.headers.authorization;
+    let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => { seen.hook.push(JSON.parse(b)); res.end('ok'); });
+  });
+  const [sp, tp, hp] = await Promise.all([listen(stt), listen(tts), listen(hook)]);
+  dir = mkdtempSync(join(tmpdir(), 'sb-srv-'));
+  web = join(dir, 'web');
+  mkdirSync(join(web, 'assets'), { recursive: true });
+  writeFileSync(join(web, 'index.html'), '<!doctype html><title>t</title>');
+  writeFileSync(join(web, 'assets', 'app.js'), 'console.log(1)');
+  daemon = await startDaemon({
+    dataDir: dir, port: 0, token: TOKEN, webRoot: web,
+    voice: {
+      stt: { url: `http://127.0.0.1:${sp}/v1/audio/transcriptions`, key: KEY, model: 'whisper-1' },
+      tts: { url: `http://127.0.0.1:${tp}/v1/audio/speech`, model: 'tts-1', voice: 'alloy' },
+    },
+    webhook: { url: `http://127.0.0.1:${hp}/hook`, token: 'hook-secret' },
+  });
+  port = daemon.port; base = `http://127.0.0.1:${port}`;
+});
+afterAll(async () => { await daemon.close(); stt.close(); tts.close(); hook.close(); });
+
+describe('auth and network hygiene', () => {
+  it('serves health without a token but nothing else under /api', async () => {
+    expect((await fetch(`${base}/api/health`)).status).toBe(200);
+    expect((await fetch(`${base}/api/config`)).status).toBe(401);
+    expect((await fetch(`${base}/api/config`, { headers: { authorization: 'Bearer wrong' } })).status).toBe(401);
+    expect((await fetch(`${base}/api/config?token=${TOKEN}`)).status).toBe(401); // query tokens are WS-only
+    const cfg = await (await api('/api/config')).json();
+    expect(cfg.voice).toEqual({ stt: true, tts: true });
+  });
+  it('rejects foreign Host and Origin headers even with a valid token', async () => {
+    expect(await rawGet('/api/config', { host: 'evil.example', authorization: `Bearer ${TOKEN}` })).toBe(403);
+    expect(await rawGet('/api/config', { host: `127.0.0.1:${port}`, origin: 'https://evil.example', authorization: `Bearer ${TOKEN}` })).toBe(403);
+    expect(await rawGet('/b/main', { host: 'evil.example' })).toBe(403);
+  });
+  it('rejects websocket connections without a token or from a foreign origin', async () => {
+    await expect(connect('main', { token: null })).rejects.toThrow(/401/);
+    await expect(connect('main', { token: 'nope' })).rejects.toThrow(/401/);
+    await expect(connect('main', { origin: 'https://evil.example' })).rejects.toThrow(/401/);
+  });
+  it('serves the page with a strict CSP and blocks path traversal', async () => {
+    const r = await fetch(`${base}/b/main`);
+    expect(r.status).toBe(200);
+    expect(r.headers.get('content-security-policy')).toContain("default-src 'self'");
+    expect((await fetch(`${base}/assets/app.js`)).status).toBe(200);
+    expect(await rawGet('/..%2f..%2f..%2fetc%2fpasswd', { host: `127.0.0.1:${port}` })).toBe(404);
+    expect(await rawGet('/%2e%2e/%2e%2e/etc/passwd', { host: `127.0.0.1:${port}` })).toBe(404);
+  });
+  it('validates board ids before they reach the filesystem', async () => {
+    for (const board of ['../evil', 'a/b', '.hidden', 'x'.repeat(65)]) {
+      const r = await tool('board_get', { board });
+      expect(r.status).toBe(400);
+    }
+  });
+});
+
+describe('agent tool loop', () => {
+  it('draws, presents and reads back', async () => {
+    const d = await tool('board_draw', { board: 'loop', ops: [
+      { op: 'section', id: 'hld', title: 'High level' },
+      { op: 'node', id: 'api', label: 'API', section: 'hld' }, { op: 'node', id: 'db', label: 'DB', section: 'hld', kind: 'store' },
+      { op: 'edge', from: 'api', to: 'db' },
+    ] });
+    expect(d.status).toBe(200);
+    expect(d.body.changed).toEqual(expect.arrayContaining(['hld', 'api', 'db', 'api:db']));
+    const p = await tool('board_present', { board: 'loop', steps: [{ id: 's1', say: 'Overview.', section: 'hld', show: ['api'] }, { id: 's2', say: 'Storage.', show: ['db', 'ghost'] }] });
+    expect(p.body.warnings.join()).toMatch(/ghost/);
+    const g = await tool('board_get', { board: 'loop' });
+    expect(g.body.script.map((s: any) => s.id)).toEqual(['s1', 's2']);
+    const bad = await tool('board_draw', { board: 'loop', ops: [{ op: 'edge', from: 'api', to: 'missing' }] });
+    expect(bad.status).toBe(400);
+    expect(bad.body.error).toMatch(/unknown node 'missing'/);
+  });
+  it('returns schema errors in plain words', async () => {
+    const r = await tool('board_draw', { ops: [{ op: 'node', id: 'x' }] });
+    expect(r.status).toBe(400);
+    expect(r.body.error).toMatch(/label/);
+  });
+});
+
+describe('user -> agent feedback loop', () => {
+  it('attaches user questions to the next tool result and logs them in the transcript', async () => {
+    const { ws, msgs } = await connect('fb');
+    await until(() => msgs.some((m) => m.t === 'state' && m.reset));
+    ws.send(JSON.stringify({ t: 'event', event: { type: 'stop', stepId: 's1' } }));
+    ws.send(JSON.stringify({ t: 'event', event: { type: 'question', text: 'Why a queue here?', via: 'voice', stepId: 's1', selection: ['api'] } }));
+    await until(() => daemon.events.pending('fb') >= 2);
+    const g = await tool('board_get', { board: 'fb', full: true });
+    expect(g.body.user_events.map((e: any) => e.type)).toEqual(['stop', 'question']);
+    expect(g.body.user_events[1]).toMatchObject({ text: 'Why a queue here?', via: 'voice', selection: ['api'] });
+    expect(g.body.board.log.at(-1)).toMatchObject({ role: 'user', text: 'Why a queue here?' });
+    expect((await tool('board_get', { board: 'fb' })).body.user_events).toBeUndefined(); // delivered once
+    ws.close();
+  });
+  it('wakes a long-poll when the user speaks and reports script completion', async () => {
+    const { ws } = await connect('poll');
+    const t0 = Date.now();
+    const poll = tool('board_events', { board: 'poll', wait_seconds: 10 });
+    setTimeout(() => ws.send(JSON.stringify({ t: 'event', event: { type: 'question', text: 'hello?', via: 'text' } })), 80);
+    const r = await poll;
+    expect(Date.now() - t0).toBeLessThan(3000);
+    expect(r.body.events[0]).toMatchObject({ type: 'question', text: 'hello?' });
+    ws.send(JSON.stringify({ t: 'playback', playback: { stepId: 's2', status: 'done' } }));
+    await until(() => daemon.events.pending('poll') === 1);
+    expect((await tool('board_events', { board: 'poll' })).body.events[0].type).toBe('done');
+    ws.close();
+  });
+  it('pins nodes the user moves and tells the agent', async () => {
+    await tool('board_draw', { board: 'mv', ops: [{ op: 'node', id: 'a', label: 'A' }] });
+    const { ws } = await connect('mv');
+    ws.send(JSON.stringify({ t: 'moved', moves: [{ id: 'a', x: 321, y: 123 }, { id: 'ghost', x: 1, y: 1 }] }));
+    await until(() => daemon.events.pending('mv') === 1);
+    const g = await tool('board_get', { board: 'mv', full: true });
+    expect(g.body.board.nodes[0]).toMatchObject({ x: 321, y: 123 });
+    expect(g.body.user_events[0]).toMatchObject({ type: 'edited', ids: ['a'] });
+    ws.close();
+  });
+  it('pushes say and cue messages to the page and warns when nobody is watching', async () => {
+    const none = await tool('board_say', { board: 'speak', text: 'nobody home' });
+    expect(none.body.spoken).toBe(false);
+    const { ws, msgs } = await connect('speak');
+    await tool('board_say', { board: 'speak', text: 'Hello' });
+    await tool('board_cue', { board: 'speak', cues: [{ cue: 'focus', target: 'nothing' }, { cue: 'play' }] });
+    await until(() => msgs.some((m) => m.t === 'say') && msgs.some((m) => m.t === 'cues'));
+    expect(msgs.find((m) => m.t === 'say').text).toBe('Hello');
+    ws.close();
+  });
+  it('ignores malformed or oversized client messages without crashing', async () => {
+    const { ws } = await connect('junk');
+    ws.send('not json'); ws.send(JSON.stringify({ t: 'event', event: { type: 'question', text: 'x'.repeat(5000), via: 'text' } })); ws.send(JSON.stringify({ t: 'moved', moves: 'no' }));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(daemon.events.pending('junk')).toBe(0);
+    expect(ws.readyState).toBe(WebSocket.OPEN);
+    ws.close();
+  });
+  it('forwards user events to the webhook with its bearer token', async () => {
+    const { ws } = await connect('wh');
+    ws.send(JSON.stringify({ t: 'event', event: { type: 'question', text: 'ping', via: 'text' } }));
+    await until(() => seen.hook.some((h) => h.board === 'wh'));
+    expect(seen.hook.find((h) => h.board === 'wh')).toMatchObject({ source: 'specboard', board: 'wh', event: { type: 'question', text: 'ping' } });
+    expect(seen.hookAuth).toBe('Bearer hook-secret');
+    ws.close();
+  });
+});
+
+describe('snapshot', () => {
+  it('fails clearly with no viewer, and round-trips through a connected page', async () => {
+    expect((await tool('board_snapshot', { board: 'snap' })).body.error).toMatch(/no browser/);
+    const { ws, msgs } = await connect('snap');
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+    ws.on('message', async (d) => {
+      const m = JSON.parse(d.toString());
+      if (m.t === 'snapshot') await api(`/api/snapshots/${m.reqId}`, { method: 'POST', body: png, headers: { 'content-type': 'image/png' } });
+    });
+    const r = await tool('board_snapshot', { board: 'snap' });
+    expect(r.status).toBe(200);
+    expect(Buffer.from(r.body.image.base64, 'base64').equals(png)).toBe(true);
+    void msgs;
+    ws.close();
+  });
+});
+
+describe('voice proxies', () => {
+  it('transcribes via the configured upstream without leaking its key', async () => {
+    const r = await api('/api/stt', { method: 'POST', body: Buffer.from('fake-webm'), headers: { 'content-type': 'audio/webm;codecs=opus' } });
+    expect(r.status).toBe(200);
+    const text = await r.text();
+    expect(JSON.parse(text).text).toBe('hello board');
+    expect(text).not.toContain(KEY);
+    expect(seen.sttAuth).toBe(`Bearer ${KEY}`);
+  });
+  it('rejects unsupported and oversized audio', async () => {
+    expect((await api('/api/stt', { method: 'POST', body: 'x', headers: { 'content-type': 'text/html' } })).status).toBe(415);
+    const big = Buffer.alloc(10 * 1024 * 1024 + 1);
+    expect((await api('/api/stt', { method: 'POST', body: big, headers: { 'content-type': 'audio/webm' } })).status).toBe(413);
+  });
+  it('synthesizes speech and hides upstream error details', async () => {
+    const ok = await api('/api/tts', { method: 'POST', body: JSON.stringify({ text: 'Hi' }), headers: { 'content-type': 'application/json' } });
+    expect(ok.headers.get('content-type')).toBe('audio/mpeg');
+    expect((await ok.arrayBuffer()).byteLength).toBe(14);
+    expect((await api('/api/tts', { method: 'POST', body: JSON.stringify({ text: '' }) })).status).toBe(400);
+    expect((await api('/api/tts', { method: 'POST', body: JSON.stringify({ text: 'x'.repeat(2001) }) })).status).toBe(400);
+    ttsStatus = 500;
+    const bad = await api('/api/tts', { method: 'POST', body: JSON.stringify({ text: 'Hi' }) });
+    ttsStatus = 200;
+    expect(bad.status).toBe(502);
+    expect(await bad.text()).not.toContain(KEY);
+  });
+  it('reports 501 when voice is not configured', async () => {
+    const d2 = await startDaemon({ dataDir: mkdtempSync(join(tmpdir(), 'sb-nv-')), port: 0, token: TOKEN, webRoot: web, voice: {} });
+    const r = await fetch(`http://127.0.0.1:${d2.port}/api/stt`, { method: 'POST', body: 'x', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'audio/webm' } });
+    expect(r.status).toBe(501);
+    await d2.close();
+  });
+});
+
+describe('persistence', () => {
+  it('reloads boards after a restart', async () => {
+    const d = mkdtempSync(join(tmpdir(), 'sb-persist-'));
+    const a = await startDaemon({ dataDir: d, port: 0, token: TOKEN, webRoot: web, voice: {} });
+    await fetch(`http://127.0.0.1:${a.port}/api/tools/board_draw`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify({ board: 'keep', ops: [{ op: 'node', id: 'n', label: 'Persisted' }] }) });
+    await a.close();
+    const b = await startDaemon({ dataDir: d, port: 0, token: TOKEN, webRoot: web, voice: {} });
+    expect(b.store.open('keep').nodes[0]).toMatchObject({ id: 'n', label: 'Persisted' });
+    await b.close();
+  });
+});

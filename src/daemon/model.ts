@@ -1,0 +1,288 @@
+// Pure board model: apply operations atomically, with stable incremental layout.
+import * as dagre from '@dagrejs/dagre';
+import {
+  LIMITS, type Board, type EdgeModel, type NodeKind, type NodeModel, type Op, type SectionModel,
+} from '../shared/protocol.js';
+import { MAIN_SECTION, PAD, TITLE_H, edgeId, sectionFrame } from '../shared/graph.js';
+
+export class OpError extends Error {}
+
+const GAP_X = 100;
+const GAP_Y = 40;
+const SECTION_GAP = 140;
+const ROW_WRAP_X = 3400;
+
+export function newBoard(id: string, title = id): Board {
+  return { id, title, rev: 0, sections: [], nodes: [], edges: [], script: [], log: [], nextLogId: 1 };
+}
+
+/** Node box size from label length (monospace-ish estimate; the page wraps text inside the box). */
+export function sizeFor(label: string, kind: NodeKind): { w: number; h: number } {
+  const w = kind === 'note' ? 240 : 200;
+  const perLine = Math.floor((w - 24) / 9);
+  const lines = Math.max(1, Math.ceil(label.length / perLine));
+  return { w, h: Math.max(64, 36 + lines * 24) };
+}
+
+export interface ApplyResult { board: Board; changed: string[]; removed: string[]; warnings: string[] }
+
+export function applyOps(input: Board, ops: Op[]): ApplyResult {
+  if (ops.length > LIMITS.maxOps) throw new OpError(`too many ops (${ops.length} > ${LIMITS.maxOps})`);
+  const board = structuredClone(input);
+  const changed = new Set<string>();
+  const removed = new Set<string>();
+  const warnings: string[] = [];
+  const touchedSections = new Set<string>();
+
+  const sectionOf = (id: string) => board.sections.find((s) => s.id === id);
+  const nodeOf = (id: string) => board.nodes.find((n) => n.id === id);
+  const edgeOf = (id: string) => board.edges.find((e) => edgeId(e) === id);
+  const taken = (id: string) => !!(sectionOf(id) || nodeOf(id) || edgeOf(id));
+
+  const ensureSection = (id: string): SectionModel => {
+    const s = sectionOf(id);
+    if (s) return s;
+    if (id !== MAIN_SECTION) throw new OpError(`unknown section '${id}' — create it first with {"op":"section","id":"${id}","title":"..."}`);
+    return createSection(MAIN_SECTION, '');
+  };
+
+  const createSection = (id: string, title: string): SectionModel => {
+    if (board.sections.length >= LIMITS.maxSections) throw new OpError(`too many sections (max ${LIMITS.maxSections})`);
+    const { x, y } = nextSectionAnchor(board);
+    const s: SectionModel = { id, title, x, y };
+    board.sections.push(s);
+    return s;
+  };
+
+  ops.forEach((op, i) => {
+    const where = `op #${i + 1} (${op.op}${'id' in op && op.id ? ` '${op.id}'` : ''})`;
+    try {
+      applyOne(op);
+    } catch (e) {
+      if (e instanceof OpError) throw new OpError(`${where}: ${e.message}`);
+      throw e;
+    }
+  });
+
+  function applyOne(op: Op): void {
+    switch (op.op) {
+      case 'section': {
+        let s = sectionOf(op.id);
+        if (!s) {
+          if (taken(op.id)) throw new OpError(`id '${op.id}' is already used by a node or edge`);
+          s = createSection(op.id, op.title);
+        }
+        s.title = op.title;
+        if (op.parent !== undefined) {
+          if (op.parent === op.id || isDescendant(board, op.parent, op.id)) throw new OpError('section parent would create a cycle');
+          if (!sectionOf(op.parent)) throw new OpError(`unknown parent section '${op.parent}'`);
+          s.parent = op.parent;
+        }
+        if (op.spec !== undefined) s.spec = op.spec;
+        changed.add(op.id);
+        break;
+      }
+      case 'node': {
+        if ((op.x === undefined) !== (op.y === undefined)) throw new OpError('give both x and y, or neither');
+        const sec = ensureSection(op.section ?? MAIN_SECTION);
+        let n = nodeOf(op.id);
+        if (!n) {
+          if (taken(op.id)) throw new OpError(`id '${op.id}' is already used by a section or edge`);
+          if (board.nodes.length >= LIMITS.maxNodes) throw new OpError(`too many nodes (max ${LIMITS.maxNodes})`);
+          n = { id: op.id, label: op.label, kind: op.kind ?? 'default', section: sec.id, ...sizeFor(op.label, op.kind ?? 'default') };
+          board.nodes.push(n);
+        } else {
+          if (n.section !== sec.id) { n.section = sec.id; n.x = undefined; n.y = undefined; }
+          n.label = op.label;
+          if (op.kind) n.kind = op.kind;
+          Object.assign(n, sizeFor(n.label, n.kind));
+        }
+        if (op.detail !== undefined) n.detail = op.detail;
+        if (op.x !== undefined && op.y !== undefined) { n.x = op.x; n.y = op.y; }
+        touchedSections.add(sec.id);
+        changed.add(op.id);
+        break;
+      }
+      case 'edge': {
+        if (!nodeOf(op.from)) throw new OpError(`unknown node '${op.from}' in 'from'`);
+        if (!nodeOf(op.to)) throw new OpError(`unknown node '${op.to}' in 'to'`);
+        if (op.from === op.to) throw new OpError('self-edges are not supported');
+        const id = edgeId(op);
+        let e = edgeOf(id);
+        if (!e) {
+          if (board.edges.length >= LIMITS.maxEdges) throw new OpError(`too many edges (max ${LIMITS.maxEdges})`);
+          if (taken(id)) throw new OpError(`id '${id}' is already used`);
+          e = { id, from: op.from, to: op.to } satisfies EdgeModel;
+          board.edges.push(e);
+        }
+        if (op.label !== undefined) e.label = op.label;
+        if (op.dashed !== undefined) e.dashed = op.dashed;
+        touchedSections.add(nodeOf(op.from)!.section!);
+        changed.add(id);
+        break;
+      }
+      case 'update': {
+        const n = nodeOf(op.id), s = sectionOf(op.id), e = edgeOf(op.id);
+        if (n) {
+          if (op.label) n.label = op.label;
+          if (op.kind) n.kind = op.kind;
+          if (op.detail !== undefined) n.detail = op.detail;
+          if (op.section && op.section !== n.section) { n.section = ensureSection(op.section).id; n.x = undefined; n.y = undefined; touchedSections.add(n.section); }
+          if ((op.x === undefined) !== (op.y === undefined)) throw new OpError('give both x and y, or neither');
+          if (op.x !== undefined && op.y !== undefined) { n.x = op.x; n.y = op.y; }
+          if (op.label || op.kind) Object.assign(n, sizeFor(n.label, n.kind));
+          if (op.title || op.dashed !== undefined) warnings.push(`'${op.id}' is a node: title/dashed ignored`);
+          touchedSections.add(n.section!);
+        } else if (s) {
+          if (op.title) s.title = op.title;
+          if (op.label || op.kind || op.detail !== undefined || op.dashed !== undefined) warnings.push(`'${op.id}' is a section: only title applies`);
+        } else if (e) {
+          if (op.label !== undefined) e.label = op.label;
+          if (op.dashed !== undefined) e.dashed = op.dashed;
+        } else {
+          throw new OpError(`unknown id '${op.id}'`);
+        }
+        changed.add(op.id);
+        break;
+      }
+      case 'remove': {
+        const n = nodeOf(op.id), s = sectionOf(op.id), e = edgeOf(op.id);
+        if (n) {
+          board.nodes = board.nodes.filter((x) => x.id !== n.id);
+          for (const ed of board.edges.filter((x) => x.from === n.id || x.to === n.id)) removed.add(edgeId(ed));
+          board.edges = board.edges.filter((x) => x.from !== n.id && x.to !== n.id);
+          removed.add(n.id);
+        } else if (s) {
+          if (s.id === MAIN_SECTION) throw new OpError('cannot remove the implicit main section; remove its nodes instead');
+          const gone = new Set(board.nodes.filter((x) => x.section === s.id).map((x) => x.id));
+          if (gone.size) warnings.push(`removed section '${s.id}' and its ${gone.size} node(s)`);
+          board.nodes = board.nodes.filter((x) => !gone.has(x.id));
+          for (const ed of board.edges.filter((x) => gone.has(x.from) || gone.has(x.to))) removed.add(edgeId(ed));
+          board.edges = board.edges.filter((x) => !gone.has(x.from) && !gone.has(x.to));
+          for (const child of board.sections.filter((x) => x.parent === s.id)) child.parent = s.parent;
+          board.sections = board.sections.filter((x) => x.id !== s.id);
+          gone.forEach((g) => removed.add(g));
+          removed.add(s.id);
+        } else if (e) {
+          board.edges = board.edges.filter((x) => edgeId(x) !== op.id);
+          removed.add(op.id);
+        } else {
+          throw new OpError(`unknown id '${op.id}'`);
+        }
+        break;
+      }
+      case 'clear': {
+        for (const id of [...board.sections.map((s) => s.id), ...board.nodes.map((n) => n.id), ...board.edges.map(edgeId)]) removed.add(id);
+        board.sections = []; board.nodes = []; board.edges = []; board.script = [];
+        break;
+      }
+      case 'undo':
+        throw new OpError('undo must be the only op in its call');
+    }
+  }
+
+  for (const id of touchedSections) if (sectionOf(id)) layoutSection(board, id);
+  resolveSectionOverlaps(board);
+  // Drop script references to elements that no longer exist.
+  for (const r of removed) {
+    for (const st of board.script) if (st.show?.includes(r)) warnings.push(`step '${st.id}' still lists removed '${r}' in show`);
+  }
+  board.rev = input.rev + 1;
+  return { board, changed: [...changed], removed: [...removed], warnings };
+}
+
+function isDescendant(board: Board, candidate: string, ancestor: string): boolean {
+  let cur = board.sections.find((s) => s.id === candidate);
+  const seen = new Set<string>();
+  while (cur?.parent && !seen.has(cur.id)) {
+    if (cur.parent === ancestor) return true;
+    seen.add(cur.id);
+    cur = board.sections.find((s) => s.id === cur!.parent);
+  }
+  return false;
+}
+
+/** Anchor for a new section: right of everything so far, top-aligned; wraps to a new row when too wide. */
+function nextSectionAnchor(board: Board): { x: number; y: number } {
+  if (!board.sections.length) return { x: 0, y: 0 };
+  const frames = board.sections.map((s) => sectionFrame(board, s));
+  const right = Math.max(...frames.map((f) => f.x + f.w));
+  const bottom = Math.max(...frames.map((f) => f.y + f.h));
+  const top = Math.min(...frames.map((f) => f.y));
+  if (right + SECTION_GAP > ROW_WRAP_X) return { x: 0, y: bottom + SECTION_GAP };
+  return { x: right + SECTION_GAP, y: top };
+}
+
+/**
+ * Place nodes that have no position yet. Pinned nodes (placed earlier, or moved by the user) never move:
+ * dagre lays out the whole section, then new nodes are translated to match the pinned ones.
+ */
+function layoutSection(board: Board, secId: string): void {
+  const sec = board.sections.find((s) => s.id === secId);
+  if (!sec) return;
+  const nodes = board.nodes.filter((n) => n.section === secId);
+  const todo = nodes.filter((n) => n.x === undefined || n.y === undefined);
+  if (!todo.length) return;
+
+  const g = new dagre.graphlib.Graph();
+  g.setGraph({ rankdir: 'LR', nodesep: GAP_Y, ranksep: GAP_X, marginx: 0, marginy: 0 });
+  g.setDefaultEdgeLabel(() => ({}));
+  const inSec = new Set(nodes.map((n) => n.id));
+  for (const n of nodes) g.setNode(n.id, { width: n.w, height: n.h });
+  for (const e of board.edges) if (inSec.has(e.from) && inSec.has(e.to)) g.setEdge(e.from, e.to);
+  dagre.layout(g);
+
+  const topLeft = (n: NodeModel) => { const p = g.node(n.id); return { x: p.x - n.w / 2, y: p.y - n.h / 2 }; };
+  const placed = nodes.filter((n) => n.x !== undefined && n.y !== undefined);
+  let dx: number, dy: number;
+  if (placed.length) {
+    dx = placed.reduce((a, n) => a + (n.x! - topLeft(n).x), 0) / placed.length;
+    dy = placed.reduce((a, n) => a + (n.y! - topLeft(n).y), 0) / placed.length;
+  } else {
+    dx = sec.x + PAD - Math.min(...nodes.map((n) => topLeft(n).x));
+    dy = sec.y + TITLE_H + PAD - Math.min(...nodes.map((n) => topLeft(n).y));
+  }
+  for (const n of todo) {
+    const p = topLeft(n);
+    n.x = Math.round(p.x + dx);
+    n.y = Math.round(p.y + dy);
+    let guard = 0;
+    while (collides(board, n) && guard++ < 100) n.y! += n.h + GAP_Y / 2;
+  }
+}
+
+function collides(board: Board, n: NodeModel): boolean {
+  const m = 12;
+  return board.nodes.some((o) =>
+    o.id !== n.id && o.x !== undefined && o.y !== undefined &&
+    n.x! < o.x + o.w + m && n.x! + n.w + m > o.x && n.y! < o.y + o.h + m && n.y! + n.h + m > o.y);
+}
+
+/** If a section grew into its right-hand neighbour, push the neighbour (and its nodes) right. */
+function resolveSectionOverlaps(board: Board): void {
+  const order = [...board.sections].sort((a, b) => a.y - b.y || a.x - b.x);
+  for (let i = 0; i < order.length; i++) {
+    for (let j = i + 1; j < order.length; j++) {
+      const a = sectionFrame(board, order[i]!), b = sectionFrame(board, order[j]!);
+      const vOverlap = a.y < b.y + b.h && a.y + a.h > b.y;
+      const delta = a.x + a.w + SECTION_GAP / 2 - b.x;
+      if (vOverlap && b.x >= a.x && delta > 0) {
+        order[j]!.x += delta;
+        for (const n of board.nodes) if (n.section === order[j]!.id && n.x !== undefined) n.x += delta;
+      }
+    }
+  }
+}
+
+/** Compact, agent-friendly outline of the board (cheaper than the full model). */
+export function outline(board: Board): Record<string, unknown> {
+  return {
+    id: board.id, title: board.title, rev: board.rev,
+    sections: board.sections.map((s) => ({
+      id: s.id, title: s.title, parent: s.parent, spec: s.spec,
+      nodes: board.nodes.filter((n) => n.section === s.id).map((n) => `${n.id}: ${n.label} [${n.kind}]`),
+    })),
+    edges: board.edges.map((e) => `${edgeId(e)}${e.label ? ` (${e.label})` : ''}`),
+    script: board.script.map((s) => ({ id: s.id, section: s.section, say: s.say.length > 100 ? `${s.say.slice(0, 97)}...` : s.say })),
+  };
+}

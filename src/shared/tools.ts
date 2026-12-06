@@ -1,0 +1,72 @@
+// Tool catalogue: defined once, exposed identically over MCP, the CLI and plain HTTP.
+import { z } from 'zod';
+import { Cue, Id, LIMITS, Op, Step } from './protocol.js';
+
+export const GUIDE = `specboard: a live whiteboard you present on while the user watches, listens and can interrupt.
+
+Workflow
+1. board_open - opens the page in the user's browser (voice, transcript and chat live there).
+2. board_draw - build the diagram: {op:"section"} for each level of detail, {op:"node"}, {op:"edge"}. Use stable ids and re-send an id to refine it. Layout is automatic and existing nodes never move.
+3. board_present - narrate like a presenter: ordered steps of {say, section, show, cues}. High-level first, then one section per low-level topic. Elements listed in a step's "show" appear when that step starts.
+4. Listen: call board_events (wait_seconds up to 25) in a loop. The user's questions arrive there and also as "user_events" attached to ANY tool result: treat them as the user speaking to you.
+5. Answer: board_say for a spoken reply, board_draw to fix the diagram, board_present with mode "replace_from" to rewrite the rest of the script, board_cue {cue:"play"} to continue.
+6. board_snapshot returns a PNG of the board so you can check and iterate on your drawing.
+Keep narration short (1-3 sentences per step). If the user pressed Stop, wait for their question before continuing.`;
+
+const board = Id.optional().describe("Board id (default 'main')");
+
+export const TOOLS = [
+  {
+    name: 'board_open',
+    description: 'Create or open a board and show it to the user in their browser. Call this first.',
+    schema: z.object({
+      board,
+      title: z.string().max(120).optional().describe('Title, used when the board is created'),
+      open_browser: z.boolean().optional().describe('Open the page if nobody is viewing it (default true)'),
+    }),
+  },
+  {
+    name: 'board_draw',
+    description: `Apply drawing operations atomically (all or nothing). Ops: section {id,title,parent?,spec?}; node {id,label,kind?,section?,detail?,x?,y?}; edge {from,to,label?,dashed?}; update {id,...}; remove {id}; clear; undo (alone). kind: service|store|queue|actor|external|note|default. Nodes without a section go in the main area. Re-sending an id updates it; existing nodes keep their position. Max ${LIMITS.maxOps} ops per call.`,
+    schema: z.object({ board, ops: z.array(Op).min(1).max(LIMITS.maxOps) }),
+  },
+  {
+    name: 'board_present',
+    description: 'Set the narrated script. Each step is spoken aloud by the page (and shown as transcript) while its show/cues run. cues: focus|point|pulse {target, at?: phrase in "say" to sync to}, play, pause, goto {step}. mode: replace (default) | append | replace_from (keep steps before "from", replace the rest). Set autoplay to start immediately.',
+    schema: z.object({
+      board,
+      steps: z.array(Step).min(1).max(LIMITS.maxSteps),
+      mode: z.enum(['replace', 'append', 'replace_from']).optional(),
+      from: Id.optional().describe('Step id to replace from, for mode replace_from'),
+      autoplay: z.boolean().optional(),
+    }),
+  },
+  {
+    name: 'board_say',
+    description: 'Speak a message to the user now (e.g. the answer to their question). It is spoken by the page and added to the transcript.',
+    schema: z.object({ board, text: z.string().min(1).max(LIMITS.maxText) }),
+  },
+  {
+    name: 'board_cue',
+    description: 'Run presentation cues immediately: focus (zoom camera), point (show a pointer), pulse (highlight), play/pause/goto the script. target is an id, a section id, an edge "from:to", a list, or "all".',
+    schema: z.object({ board, cues: z.array(Cue).min(1).max(LIMITS.maxCues) }),
+  },
+  {
+    name: 'board_get',
+    description: 'Read the board. Default is a compact outline; full:true returns the whole model including node positions, script and transcript.',
+    schema: z.object({ board, full: z.boolean().optional() }),
+  },
+  {
+    name: 'board_events',
+    description: 'Hear the user: returns pending events (questions, stop/resume, hand edits, script done). With wait_seconds (max 25) it waits for the next event, returning [] on timeout - call it again to keep listening.',
+    schema: z.object({ board, wait_seconds: z.number().min(0).max(25).optional() }),
+  },
+  {
+    name: 'board_snapshot',
+    description: 'Capture a PNG of what the user currently sees. Requires the page to be open.',
+    schema: z.object({ board }),
+  },
+] as const;
+
+export type ToolName = (typeof TOOLS)[number]['name'];
+export const TOOL_NAMES: readonly string[] = TOOLS.map((t) => t.name);

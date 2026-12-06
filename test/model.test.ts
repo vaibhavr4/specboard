@@ -1,0 +1,134 @@
+import { describe, expect, it } from 'vitest';
+import { applyOps, newBoard, OpError } from '../src/daemon/model.js';
+import { sectionFrame, visibleIds, resolveRef, edgeId } from '../src/shared/graph.js';
+import type { Board, Op } from '../src/shared/protocol.js';
+
+const apply = (b: Board, ops: Op[]) => applyOps(b, ops).board;
+const overlaps = (a: { x: number; y: number; w: number; h: number }, b: { x: number; y: number; w: number; h: number }) =>
+  a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+
+describe('applyOps', () => {
+  it('builds sections, nodes and edges and lays nodes out without overlap', () => {
+    const b = apply(newBoard('t'), [
+      { op: 'section', id: 'hld', title: 'High level' },
+      { op: 'node', id: 'web', label: 'Web app', section: 'hld', kind: 'actor' },
+      { op: 'node', id: 'api', label: 'API gateway', section: 'hld', kind: 'service' },
+      { op: 'node', id: 'db', label: 'Postgres', section: 'hld', kind: 'store' },
+      { op: 'edge', from: 'web', to: 'api', label: 'HTTPS' },
+      { op: 'edge', from: 'api', to: 'db' },
+    ]);
+    expect(b.nodes).toHaveLength(3);
+    for (const n of b.nodes) { expect(n.x).toBeTypeOf('number'); expect(n.y).toBeTypeOf('number'); }
+    for (let i = 0; i < b.nodes.length; i++) for (let j = i + 1; j < b.nodes.length; j++) {
+      expect(overlaps({ x: b.nodes[i]!.x!, y: b.nodes[i]!.y!, w: b.nodes[i]!.w, h: b.nodes[i]!.h }, { x: b.nodes[j]!.x!, y: b.nodes[j]!.y!, w: b.nodes[j]!.w, h: b.nodes[j]!.h })).toBe(false);
+    }
+    // left-to-right flow: web is left of api is left of db
+    const x = (id: string) => b.nodes.find((n) => n.id === id)!.x!;
+    expect(x('web')).toBeLessThan(x('api'));
+    expect(x('api')).toBeLessThan(x('db'));
+    expect(b.edges.map(edgeId)).toEqual(['web:api', 'api:db']);
+  });
+
+  it('keeps existing nodes pinned when refining (no jumping)', () => {
+    let b = apply(newBoard('t'), [
+      { op: 'node', id: 'a', label: 'A' }, { op: 'node', id: 'b', label: 'B' }, { op: 'edge', from: 'a', to: 'b' },
+    ]);
+    const before = Object.fromEntries(b.nodes.map((n) => [n.id, [n.x, n.y]]));
+    b = apply(b, [{ op: 'node', id: 'c', label: 'C' }, { op: 'edge', from: 'b', to: 'c' }, { op: 'update', id: 'a', label: 'A renamed' }]);
+    for (const id of ['a', 'b']) {
+      const n = b.nodes.find((x) => x.id === id)!;
+      expect([n.x, n.y]).toEqual(before[id]);
+    }
+    const c = b.nodes.find((n) => n.id === 'c')!;
+    expect(c.x).toBeGreaterThan(b.nodes.find((n) => n.id === 'b')!.x!);
+  });
+
+  it('respects a user-moved (pinned) node when adding neighbours', () => {
+    let b = apply(newBoard('t'), [{ op: 'node', id: 'a', label: 'A' }, { op: 'node', id: 'b', label: 'B' }, { op: 'edge', from: 'a', to: 'b' }]);
+    b = apply(b, [{ op: 'update', id: 'a', x: 500, y: 500 }]);
+    b = apply(b, [{ op: 'node', id: 'c', label: 'C' }, { op: 'edge', from: 'a', to: 'c' }]);
+    expect(b.nodes.find((n) => n.id === 'a')).toMatchObject({ x: 500, y: 500 });
+  });
+
+  it('is atomic: a bad op leaves the original board untouched and names the failing op', () => {
+    const b = apply(newBoard('t'), [{ op: 'node', id: 'a', label: 'A' }]);
+    const snapshot = structuredClone(b);
+    expect(() => applyOps(b, [{ op: 'node', id: 'x', label: 'X' }, { op: 'edge', from: 'x', to: 'nope' }])).toThrow(/op #2 \(edge\).*unknown node 'nope'/);
+    expect(b).toEqual(snapshot);
+  });
+
+  it('gives actionable errors', () => {
+    expect(() => applyOps(newBoard('t'), [{ op: 'node', id: 'a', label: 'A', section: 'ghost' }])).toThrow(/create it first with/);
+    expect(() => applyOps(newBoard('t'), [{ op: 'node', id: 'a', label: 'A', x: 5 }])).toThrow(/both x and y/);
+    expect(() => applyOps(newBoard('t'), [{ op: 'undo' }])).toThrow(OpError);
+  });
+
+  it('rejects id collisions across kinds and self edges', () => {
+    const b = apply(newBoard('t'), [{ op: 'section', id: 's', title: 'S' }, { op: 'node', id: 'n', label: 'N' }]);
+    expect(() => applyOps(b, [{ op: 'node', id: 's', label: 'clash' }])).toThrow(/already used/);
+    expect(() => applyOps(b, [{ op: 'edge', from: 'n', to: 'n' }])).toThrow(/self-edges/);
+  });
+
+  it('remove cascades to edges; removing a section removes its nodes and reparents children', () => {
+    let b = apply(newBoard('t'), [
+      { op: 'section', id: 'p', title: 'P' }, { op: 'section', id: 'c', title: 'C', parent: 'p' },
+      { op: 'node', id: 'a', label: 'A', section: 'p' }, { op: 'node', id: 'b', label: 'B', section: 'c' }, { op: 'edge', from: 'a', to: 'b' },
+    ]);
+    b = apply(b, [{ op: 'remove', id: 'a' }]);
+    expect(b.edges).toHaveLength(0);
+    b = apply(b, [{ op: 'remove', id: 'p' }]);
+    expect(b.sections.find((s) => s.id === 'c')!.parent).toBeUndefined();
+    expect(b.nodes.map((n) => n.id)).toEqual(['b']);
+  });
+
+  it('prevents section parent cycles', () => {
+    const b = apply(newBoard('t'), [{ op: 'section', id: 'a', title: 'A' }, { op: 'section', id: 'b', title: 'B', parent: 'a' }]);
+    expect(() => applyOps(b, [{ op: 'section', id: 'a', title: 'A', parent: 'b' }])).toThrow(/cycle/);
+  });
+
+  it('keeps section frames from overlapping when an earlier section grows', () => {
+    let b = apply(newBoard('t'), [
+      { op: 'section', id: 'one', title: 'One' }, { op: 'node', id: 'a', label: 'A', section: 'one' },
+      { op: 'section', id: 'two', title: 'Two' }, { op: 'node', id: 'z', label: 'Z', section: 'two' },
+    ]);
+    b = apply(b, [
+      { op: 'node', id: 'b', label: 'B', section: 'one' }, { op: 'node', id: 'c', label: 'C', section: 'one' }, { op: 'node', id: 'd', label: 'D', section: 'one' },
+      { op: 'edge', from: 'a', to: 'b' }, { op: 'edge', from: 'b', to: 'c' }, { op: 'edge', from: 'c', to: 'd' },
+    ]);
+    const f1 = sectionFrame(b, b.sections.find((s) => s.id === 'one')!);
+    const f2 = sectionFrame(b, b.sections.find((s) => s.id === 'two')!);
+    expect(overlaps(f1, f2)).toBe(false);
+  });
+
+  it('enforces limits', () => {
+    const ops: Op[] = Array.from({ length: 201 }, (_, i) => ({ op: 'node', id: `n${i}`, label: 'x' }));
+    expect(() => applyOps(newBoard('t'), ops)).toThrow(/too many ops/);
+  });
+});
+
+describe('graph helpers', () => {
+  const b = apply(newBoard('t'), [
+    { op: 'section', id: 'hld', title: 'H' }, { op: 'section', id: 'lld', title: 'L', parent: 'hld' },
+    { op: 'node', id: 'a', label: 'A', section: 'hld' }, { op: 'node', id: 'b', label: 'B', section: 'lld' }, { op: 'edge', from: 'a', to: 'b' },
+  ]);
+  it('resolves a parent section to its descendants', () => {
+    const ids = resolveRef(b, 'hld');
+    for (const id of ['hld', 'lld', 'a', 'b', 'a:b']) expect(ids.has(id)).toBe(true);
+  });
+  it('show on a parent section reveals its own nodes but not its drill-down child section', () => {
+    const sb: Board = { ...b, script: [{ id: 's1', say: 'x', show: ['hld'] }, { id: 's2', say: 'y', show: ['lld'] }] };
+    const at0 = visibleIds(sb, 0);
+    expect(at0.has('a')).toBe(true);
+    expect(at0.has('b')).toBe(false);
+    expect(at0.has('lld')).toBe(false);
+    expect(visibleIds(sb, 1).has('b')).toBe(true);
+    expect(resolveRef(b, 'hld', false).has('b')).toBe(false); // shallow
+    expect(resolveRef(b, 'hld').has('b')).toBe(true); // cues stay deep
+  });
+  it('gates elements listed in show and reveals them step by step', () => {
+    const withScript: Board = { ...b, script: [{ id: 's1', say: 'x', show: ['a'] }, { id: 's2', say: 'y', show: ['b'] }] };
+    expect(visibleIds(withScript, null).has('b')).toBe(true);
+    expect([...visibleIds(withScript, 0)].sort()).toEqual(['a', 'hld', 'lld'].sort());
+    expect(visibleIds(withScript, 1).has('a:b')).toBe(true);
+  });
+});

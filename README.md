@@ -1,0 +1,101 @@
+# specboard
+
+**Review a spec by watching it presented, not by reading it.**
+
+An AI agent (Claude Code, Codex, Gemini CLI, OpenClaw, anything that speaks MCP or can run a shell command) draws a design on a live whiteboard and presents it the way a colleague would: high level first, then drill into the details, narrated aloud with a synced transcript. You can stop it at any moment, ask a question by voice or text, and the agent answers and **redraws the board while you watch**.
+
+![The presenter reveals the design step by step](docs/img/presenting.png)
+
+![A question from the user, the agent's answer, and a live refinement of the diagram](docs/img/refine-loop.png)
+
+## Why this exists
+
+Reviewing long specs causes text fatigue, and chat is a poor medium for architecture. Existing projects cover pieces (agent-drawn whiteboards, voice loops, narrated walkthroughs), but none combine a spec-first presenter with a two-way voice loop that works across harnesses. specboard composes proven parts instead of reinventing them:
+
+| Concern | Built on |
+|---|---|
+| Canvas | [Excalidraw](https://github.com/excalidraw/excalidraw) (MIT) |
+| Agent interface | MCP (stdio) via the official TypeScript SDK, plus a CLI and plain HTTP |
+| Auto layout | [dagre](https://github.com/dagrejs/dagre) |
+| Speech in/out | Browser Web Speech by default; optional any OpenAI-compatible STT/TTS server (whisper.cpp / faster-whisper servers, Kokoro, OpenAI, ...) |
+
+Ideas borrowed from prior art (no code copied): the say-plus-do cue format from Drawcast, and the Claude Code whiteboard-walkthrough and chalkroom plugins' narrate-while-drawing pattern. See `docs/research/` for the survey that led here.
+
+## Quick start
+
+Requires Node 20+.
+
+```bash
+npm install
+npm run build
+npm test                      # unit + integration + a real MCP client round trip
+
+examples/demo.sh              # draws and presents a sample design (starts the daemon if needed)
+node dist/cli/index.js open demo
+```
+
+Press **Play**. Hold the **mic** button (or type) to interrupt with a question. In another terminal, play the agent:
+
+```bash
+node dist/cli/index.js events demo --wait 30          # receive the question
+node dist/cli/index.js call board_say  --board demo --args '{"text":"Good question. Adding a retry guard."}'
+node dist/cli/index.js call board_draw --board demo --args '{"ops":[{"op":"node","id":"guard","label":"Retry guard","kind":"note"}]}'
+```
+
+## Connect your agent
+
+specboard runs one local daemon (127.0.0.1 only). The MCP server and CLI are thin clients that start it on demand, so every harness sees the same board.
+
+```bash
+# Claude Code
+claude mcp add specboard -- node /absolute/path/to/specboard/dist/mcp/server.js
+```
+
+Any other MCP client: register a stdio server with `command: "node"` and `args: ["/absolute/path/to/specboard/dist/mcp/server.js"]` (config file location varies by harness). Harnesses without MCP can use `specboard call <tool> --args '<json>'` from a shell. Details and the webhook option are in [docs/harnesses.md](docs/harnesses.md).
+
+Then ask your agent: *"Present this spec on a specboard: overview first, then one section per component, and take my questions as you go."* The server instructions teach the agent the workflow; run `specboard guide` to read them.
+
+### The tools
+
+| Tool | Purpose |
+|---|---|
+| `board_open` | Create/open a board and show it in the browser |
+| `board_draw` | Add or change sections, nodes and edges (auto-laid-out, atomic, undoable) |
+| `board_present` | Set the narrated script: steps of `{say, section, show, cues}` |
+| `board_say` | Speak and log an ad-hoc reply (answering a question) |
+| `board_cue` | Zoom, point, pulse, play, pause, jump |
+| `board_get` | Read the board outline (and any user events) |
+| `board_events` | Wait (up to 25 s) for the user's next question or action |
+| `board_snapshot` | PNG of the board including the user's own sketches |
+
+## How the feedback loop works
+
+User actions (questions, Stop/Resume, dragging a node, finishing the script) become events. The agent receives them three ways, so any harness architecture works: attached to **every tool result** as `user_events`; by calling **`board_events`** to wait; or pushed to your own **webhook**. A question carries the step it was asked on and the nodes the user had selected. Nodes the user drags are pinned: the agent's later edits never move them.
+
+## Voice
+
+Out of the box the page uses the browser's speech recognition and speech synthesis (best in Chrome, Edge and Safari). For private, local or higher-quality voice, point the daemon at any OpenAI-compatible STT/TTS server. Keys and URLs live only in the daemon's environment and are never sent to the browser. See [docs/voice.md](docs/voice.md).
+
+## Security
+
+Localhost only, per-install random access token, Host/Origin checks against DNS rebinding, strict CSP, size and rate limits, and no secrets ever returned to the page or the agent. The full model is in [docs/security.md](docs/security.md).
+
+## Status: v0
+
+Verified by automated tests and a real browser run: drawing and layout, progressive reveal, camera and pointer cues, the question and answer loop, node pinning, a full MCP round trip using the official MCP TypeScript SDK client against the stdio server, auth and origin checks, the STT/TTS proxies against fake upstreams.
+
+**Not verified yet**, because they need a human at a microphone or a real harness: actual audio out and in (headless Chromium has no voices; Web Speech and the recorder path are untested end to end), and Codex / Gemini CLI / OpenClaw configuration (they speak the same MCP protocol, but only the SDK client is exercised; Claude Code is the expected first target and its `claude mcp add` command is the documented one). Known gaps: user annotations on the canvas live in the page (the agent can see them via `board_snapshot`), push-to-talk only (no hands-free barge-in), no realtime live-voice mode (GPT/Gemini/Grok live models) yet, and an agent can only react to a question when it next makes a tool call or waits in `board_events`.
+
+## Layout
+
+```
+src/shared   protocol + tool definitions + graph helpers (used by daemon, MCP, CLI and the page)
+src/daemon   board model, layout, store, HTTP/WS server, voice proxies, security
+src/mcp      MCP stdio server       src/cli   command line
+web/         React + Excalidraw page (renderer, player, voice, camera, overlay)
+test/        vitest suites          docs/     guides and research
+```
+
+## License
+
+MIT

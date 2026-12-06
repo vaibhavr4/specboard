@@ -1,9 +1,11 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { connect as netConnect } from 'node:net';
 import { createServer, request as httpRequest, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
+import { healthProof } from '../src/daemon/security.js';
 import { startDaemon, type Daemon } from '../src/daemon/server.js';
 
 const TOKEN = 'test-token-test-token-test-token-test-token';
@@ -13,6 +15,7 @@ let daemon: Daemon, base: string, port: number, dir: string, web: string;
 let stt: Server, tts: Server, hook: Server;
 const seen = { sttAuth: '' as string | undefined, hook: [] as any[], hookAuth: '' as string | undefined };
 let ttsStatus = 200;
+let ttsType = 'audio/mpeg';
 
 const listen = (s: Server) => new Promise<number>((r) => s.listen(0, '127.0.0.1', () => r((s.address() as any).port)));
 const api = (path: string, init: RequestInit = {}) =>
@@ -48,7 +51,7 @@ beforeAll(async () => {
     req.resume();
     req.on('end', () => {
       if (ttsStatus !== 200) { res.statusCode = ttsStatus; res.end(`upstream secret detail ${KEY}`); return; }
-      res.setHeader('content-type', 'audio/mpeg'); res.end(Buffer.from('ID3-fake-audio'));
+      res.setHeader('content-type', ttsType); res.end(Buffer.from('ID3-fake-audio'));
     });
   });
   hook = createServer((req, res) => {
@@ -257,5 +260,140 @@ describe('persistence', () => {
     const b = await startDaemon({ dataDir: d, port: 0, token: TOKEN, webRoot: web, voice: {} });
     expect(b.store.open('keep').nodes[0]).toMatchObject({ id: 'n', label: 'Persisted' });
     await b.close();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Regression tests for the issues found in the v0 code and security reviews.
+describe('hardening', () => {
+  const rawUpgrade = (target: string, headers: Record<string, string>) => new Promise<string>((resolve) => {
+    const sock = netConnect(port, '127.0.0.1');
+    let out = '';
+    sock.on('data', (d) => (out += d.toString()));
+    sock.on('close', () => resolve(out));
+    sock.on('error', () => resolve(out));
+    const h = { Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==', ...headers };
+    sock.write(`GET ${target} HTTP/1.1\r\n${Object.entries(h).map(([k, v]) => `${k}: ${v}`).join('\r\n')}\r\n\r\n`);
+    setTimeout(() => sock.destroy(), 400);
+  });
+
+  it('does not crash on malformed WebSocket upgrade targets or Host headers, and keeps serving', async () => {
+    for (const target of ['//', '///x', '/ws?board=%', 'ws://evil/', '*']) {
+      const out = await rawUpgrade(target, { Host: `127.0.0.1:${port}`, Origin: 'https://evil.example' });
+      expect(out).not.toContain('101 Switching');
+    }
+    for (const host of ['a b', '[', '', 'evil.example']) await rawUpgrade('/ws?board=main', { Host: host });
+    expect((await fetch(`${base}/api/health`)).status).toBe(200); // still alive
+  });
+
+  it('maps bad input to 4xx instead of 500', async () => {
+    const post = (body: string, headers: Record<string, string> = {}) => api('/api/tools/board_draw', { method: 'POST', body, headers: { 'content-type': 'application/json', ...headers } });
+    const bad = await post('{nope');
+    expect(bad.status).toBe(400);
+    expect((await bad.json()).error).toMatch(/invalid JSON/);
+    expect((await post('x'.repeat(2 * 1024 * 1024))).status).toBe(413);
+    expect(await rawGet('/%E0%A4%A', { host: `127.0.0.1:${port}` })).toBe(400);
+    expect(await rawGet('/%', { host: `127.0.0.1:${port}` })).not.toBe(500);
+    const snap = await api('/api/snapshots/00000000-0000-0000-0000-000000000000', { method: 'POST', body: Buffer.alloc(9 * 1024 * 1024), headers: { 'content-type': 'image/png' } });
+    expect(snap.status).toBe(413);
+  });
+
+  it('puts the CSP on every HTML response, however it is reached', async () => {
+    for (const path of ['/', '/b/x', '/index.html']) {
+      const r = await fetch(`${base}${path}`);
+      expect(r.status).toBe(200);
+      expect(r.headers.get('content-type')).toContain('text/html');
+      expect(r.headers.get('content-security-policy')).toContain("default-src 'self'");
+      expect(r.headers.get('cache-control')).toBe('no-store');
+    }
+  });
+
+  it('proves it holds the token before anyone sends it, and never reveals it', async () => {
+    const nonce = 'ab12'.repeat(8);
+    const r = await (await fetch(`${base}/api/health?nonce=${nonce}`)).json();
+    expect(r.proof).toBe(healthProof(TOKEN, nonce));
+    expect(JSON.stringify(r)).not.toContain(TOKEN);
+    expect((await (await fetch(`${base}/api/health`)).json()).proof).toBeUndefined();
+    expect((await (await fetch(`${base}/api/health?nonce=nothex`)).json()).proof).toBeUndefined();
+  });
+
+  it('trades a single-use launch code for the token, only for same-origin pages', async () => {
+    const { code } = await (await api('/api/launch', { method: 'POST' })).json();
+    const exchange = (c: unknown, headers: Record<string, string> = {}) => fetch(`${base}/api/session`, { method: 'POST', body: JSON.stringify({ code: c }), headers: { 'content-type': 'application/json', ...headers } });
+    expect((await fetch(`${base}/api/launch`, { method: 'POST' })).status).toBe(401); // minting needs the token
+    expect((await exchange(code, { origin: 'https://evil.example' })).status).toBe(403);
+    const ok = await exchange(code, { origin: base });
+    expect(ok.status).toBe(200);
+    expect((await ok.json()).token).toBe(TOKEN);
+    expect((await exchange(code)).status).toBe(401); // already used
+    for (const bad of ['', 'nope', null, 42, { a: 1 }]) expect((await exchange(bad)).status).toBe(401);
+  });
+
+  it('opens the browser with a launch code, never the token, and the agent sees neither', async () => {
+    const opened: string[] = [];
+    const d = await startDaemon({ dataDir: mkdtempSync(join(tmpdir(), 'sb-open-')), port: 0, token: TOKEN, webRoot: web, voice: {}, openBrowser: (u) => opened.push(u) });
+    const r = await fetch(`http://127.0.0.1:${d.port}/api/tools/board_open`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify({ board: 'o' }) });
+    const text = await r.text();
+    expect(opened).toHaveLength(1);
+    expect(opened[0]).toMatch(/\/b\/o#c=[\w-]{20,}$/);
+    expect(opened[0]).not.toContain(TOKEN);
+    const code = opened[0]!.split('#c=')[1]!;
+    expect(text).not.toContain(TOKEN);
+    expect(text).not.toContain(code);
+    await d.close();
+  });
+
+  it('lets helper commands read without consuming the user\'s pending events', async () => {
+    const { ws } = await connect('keep');
+    ws.send(JSON.stringify({ t: 'event', event: { type: 'question', text: 'do not lose me', via: 'text' } }));
+    await until(() => daemon.events.pending('keep') === 1);
+    const peek = await api('/api/tools/board_get', { method: 'POST', body: JSON.stringify({ board: 'keep' }), headers: { 'content-type': 'application/json', 'x-specboard-events': 'none' } });
+    expect((await peek.json()).user_events).toBeUndefined();
+    expect((await tool('board_get', { board: 'keep' })).body.user_events[0].text).toBe('do not lose me');
+    ws.close();
+  });
+
+  it('survives a corrupt board file on connect and keeps the bad file aside', async () => {
+    writeFileSync(join(dir, 'boards', 'rotten.json'), '{definitely not json');
+    const { ws, msgs } = await connect('rotten');
+    await until(() => msgs.some((m) => m.t === 'state'));
+    expect(msgs.find((m) => m.t === 'state').board.nodes).toEqual([]);
+    expect(readdirSync(join(dir, 'boards')).some((f) => f.startsWith('rotten.json.corrupt-'))).toBe(true);
+    expect(existsSync(join(dir, 'boards', 'rotten.json'))).toBe(false);
+    ws.close();
+    expect((await fetch(`${base}/api/health`)).status).toBe(200);
+  });
+
+  it('caps connections per board', async () => {
+    const open: WebSocket[] = [];
+    for (let i = 0; i < 16; i++) open.push((await connect('crowd')).ws);
+    await expect(connect('crowd')).rejects.toThrow();
+    for (const w of open) w.close();
+  });
+
+  it('rejects reserved ids and absurd coordinates through the tool API', async () => {
+    const reserved = await tool('board_draw', { board: 'rsv', ops: [{ op: 'node', id: 'constructor', label: 'x' }] });
+    expect(reserved.status).toBe(400);
+    expect(reserved.body.error).toMatch(/reserved/);
+    expect((await tool('board_draw', { board: 'rsv', ops: [{ op: 'node', id: 'a', label: 'x', x: 1e308, y: 0 }] })).status).toBe(400);
+    const { ws } = await connect('rsv');
+    ws.send(JSON.stringify({ t: 'moved', moves: [{ id: 'a', x: 1e308, y: 0 }] }));
+    await new Promise((r) => setTimeout(r, 80));
+    expect(daemon.events.pending('rsv')).toBe(0);
+    ws.close();
+  });
+
+  it('refuses a goto that would loop', async () => {
+    const r = await tool('board_present', { board: 'loopy', steps: [{ id: 'a', say: 'x' }, { id: 'b', say: 'y', cues: [{ cue: 'goto', step: 'a' }] }] });
+    expect(r.status).toBe(400);
+    expect(r.body.error).toMatch(/must jump forward/);
+  });
+
+  it('does not relay a non-audio upstream response as speech', async () => {
+    ttsType = 'text/html';
+    const r = await api('/api/tts', { method: 'POST', body: JSON.stringify({ text: 'Hi' }) });
+    ttsType = 'audio/mpeg';
+    expect(r.status).toBe(502);
+    expect(await r.text()).not.toContain('ID3');
   });
 });

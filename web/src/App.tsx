@@ -11,7 +11,7 @@ import { Player } from './player';
 import { authFetch, Socket, type LinkStatus } from './net';
 import { buildElements, isModelElement } from './render';
 import {
-  browserSpeaker, recorderAvailable, serverSpeaker, silentSpeaker, startRecorder, startWebSpeech, webSpeechAvailable,
+  SpeechQueue, browserSpeaker, recorderAvailable, serverSpeaker, silentSpeaker, startRecorder, startWebSpeech, webSpeechAvailable,
   type Listener, type Speaker,
 } from './voice';
 
@@ -44,9 +44,13 @@ export function App({ boardId }: { boardId: string }) {
   const expectedView = useRef<View | null>(null);
   const prevVisible = useRef<Set<string> | null>(null);
   const markSeq = useRef(0);
-  const adhoc = useRef<AbortController | null>(null);
+  const adhoc = useMemo(() => new SpeechQueue(), []);
   const listener = useRef<{ l: Listener | null; held: boolean }>({ l: null, held: false });
   const server = useMemo(() => serverSpeaker(authFetch), []);
+  const currentSpeaker = useCallback((): Speaker => {
+    const mode = live.current.voiceMode;
+    return mode === 'off' ? silentSpeaker : mode === 'server' ? server : browserSpeaker();
+  }, [server]);
 
   const say = useCallback((text: string) => { setToast(text); setTimeout(() => setToast((t) => (t === text ? null : t)), 4500); }, []);
 
@@ -87,9 +91,7 @@ export function App({ boardId }: { boardId: string }) {
   const player = useMemo(() => new Player({
     steps: () => live.current.board?.script ?? [],
     speak: (text, onSentence, signal) => {
-      const { voiceMode: mode } = live.current;
-      const sp: Speaker = mode === 'off' ? silentSpeaker : mode === 'server' ? server : browserSpeaker();
-      return sp.speak(text, (s, e) => { setSentence({ start: s, end: e }); onSentence(s, e); }, signal);
+      return currentSpeaker().speak(text, (s, e) => { setSentence({ start: s, end: e }); onSentence(s, e); }, signal);
     },
     enter: (i, step) => {
       setStepIndex(i);
@@ -102,9 +104,9 @@ export function App({ boardId }: { boardId: string }) {
   }), []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleCue = useCallback((c: Cue) => {
-    if (c.cue === 'play') return startPlayback();
+    if (c.cue === 'play') return startPlayback(true);
     if (c.cue === 'pause') return player.pause();
-    if (c.cue === 'goto') return player.gotoId(c.step);
+    if (c.cue === 'goto') return void adhoc.idle().then(() => player.gotoId(c.step)); // let a spoken answer finish first
     const rect = rectFor(c.target);
     if (!rect) return;
     if (c.cue === 'focus') frame(rect);
@@ -116,33 +118,35 @@ export function App({ boardId }: { boardId: string }) {
   }, [player, rectFor, frame, addMark]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Browsers refuse audio before the first click, so a remote "play" cue may need the user to press Play once. */
-  const startPlayback = useCallback(() => {
-    adhoc.current?.abort();
+  const startPlayback = useCallback((fromAgent = false) => {
     if (live.current.voiceMode !== 'off' && !navigator.userActivation?.hasBeenActive) return say('Press Play to start: browsers only allow audio after a click.');
+    if (fromAgent) return void adhoc.idle().then(() => player.play()); // the agent's spoken answer finishes before the script resumes
+    adhoc.abort(); // the user pressed Play: they have the floor
     player.play();
-  }, [player, say]);
+  }, [player, say, adhoc]);
 
   // ------------------------------------------------------------------ socket
   useEffect(() => {
     const onMsg = (m: ServerMsg) => {
       switch (m.t) {
-        case 'state':
+        case 'state': {
+          live.current.board = m.board; // cues and the player may run before the next render: they must see this board
           setBoard(m.board);
           if (m.reset) {
             player.adopt(m.playback);
-            setPb(m.playback);
-            setStepIndex(m.playback.status === 'idle' || !m.playback.stepId ? null : m.board.script.findIndex((s) => s.id === m.playback.stepId));
+            const p = player.playback(); // the page never resumes mid-sentence, so "playing" becomes "paused" here...
+            setPb(p);
+            const at = p.stepId ? m.board.script.findIndex((s) => s.id === p.stepId) : -1;
+            setStepIndex(p.status === 'idle' || at < 0 ? null : at);
+            if (m.playback.status === 'playing') sock.current?.send({ t: 'playback', playback: p }); // ...and the server is told
           }
           break;
-        case 'cues': m.cues.forEach(handleCue); break;
-        case 'say': {
-          if (player.status === 'playing') player.pause();
-          adhoc.current?.abort();
-          const ac = (adhoc.current = new AbortController());
-          const mode = live.current.voiceMode;
-          void (mode === 'off' ? silentSpeaker : mode === 'server' ? server : browserSpeaker()).speak(m.text, () => {}, ac.signal);
-          break;
         }
+        case 'cues': m.cues.forEach(handleCue); break;
+        case 'say':
+          if (player.status === 'playing') player.pause();
+          adhoc.say((signal) => currentSpeaker().speak(m.text, () => {}, signal)); // queued: replies never cut each other off
+          break;
         case 'snapshot': void sendSnapshot(m.reqId); break;
         case 'error': say(m.message); break;
       }
@@ -216,7 +220,7 @@ export function App({ boardId }: { boardId: string }) {
   const ask = useCallback((raw: string, via: 'voice' | 'text') => {
     const text = raw.trim();
     if (!text) return;
-    adhoc.current?.abort();
+    adhoc.abort();
     player.pause();
     sock.current?.send({ t: 'event', event: { type: 'question', text, via, ...(live.current.pb.stepId ? { stepId: live.current.pb.stepId } : {}), ...(selection.current.length ? { selection: selection.current } : {}) } });
     setDraft('');
@@ -233,15 +237,15 @@ export function App({ boardId }: { boardId: string }) {
   useEffect(() => {
     const last = board?.log.at(-1);
     if (last?.role === 'agent') setWaitingSince(null);
-  }, [board?.log.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [board?.log.at(-1)?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const stop = () => { adhoc.current?.abort(); player.pause(); sock.current?.send({ t: 'event', event: { type: 'stop', ...(pb.stepId ? { stepId: pb.stepId } : {}) } }); };
+  const stop = () => { adhoc.abort(); player.pause(); sock.current?.send({ t: 'event', event: { type: 'stop', ...(pb.stepId ? { stepId: pb.stepId } : {}) } }); };
   const resume = () => { sock.current?.send({ t: 'event', event: { type: 'resume', ...(pb.stepId ? { stepId: pb.stepId } : {}) } }); startPlayback(); };
 
   async function micDown() {
     if (listener.current.l || listener.current.held) return;
     listener.current.held = true;
-    adhoc.current?.abort();
+    adhoc.abort();
     player.pause(); // silence the presenter so the mic never hears it
     try {
       const l = live.current.caps.stt && recorderAvailable() ? await startRecorder(authFetch) : webSpeechAvailable() ? startWebSpeech(setDraft) : null;
@@ -279,7 +283,7 @@ export function App({ boardId }: { boardId: string }) {
         <div className="title" title={board?.title}>{board?.title ?? boardId}</div>
         <div className="steps" role="tablist" aria-label="Steps">
           {script.map((s, i) => (
-            <button key={s.id} className={`chip${i === idx ? ' on' : ''}${i < idx ? ' seen' : ''}`} title={s.say} onClick={() => { adhoc.current?.abort(); player.goto(i, true); }}>{i + 1}</button>
+            <button key={s.id} className={`chip${i === idx ? ' on' : ''}${i < idx ? ' seen' : ''}`} title={s.say} onClick={() => { adhoc.abort(); player.goto(i, true); }}>{i + 1}</button>
           ))}
         </div>
         <div className="ctrl">
@@ -341,7 +345,7 @@ export function App({ boardId }: { boardId: string }) {
 
 function Log({ board }: { board: Board | null }) {
   const end = useRef<HTMLDivElement>(null);
-  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }); }, [board?.log.length]);
+  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }); }, [board?.log.at(-1)?.id]); // last id, not length: the log is capped
   if (!board?.log.length) return <p className="muted">Narration and your questions appear here as the presentation runs.</p>;
   return (
     <div className="log">

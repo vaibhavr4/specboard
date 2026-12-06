@@ -27,5 +27,4 @@ export class Camera {
     };
     this.raf = requestAnimationFrame(step);
   }
-  stop(): void { cancelAnimationFrame(this.raf); }
 }

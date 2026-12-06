@@ -12,7 +12,7 @@ export interface Ctx {
   store: BoardStore;
   events: EventQueue;
   hub: Hub;
-  /** Opens the (token-bearing) page URL in the user's browser. The token never goes through the agent. */
+  /** Opens the page in the user's browser with a single-use launch code. Neither the token nor the code goes through the agent. */
   openBrowser(board: string): boolean;
   /** Page URL WITHOUT the token. */
   url(board: string): string;
@@ -22,7 +22,8 @@ export class ToolError extends Error {}
 
 type Result = Record<string, unknown> & { user_events?: StoredEvent[] };
 
-export async function callTool(ctx: Ctx, name: string, rawArgs: unknown, signal?: AbortSignal): Promise<Result> {
+/** `attachEvents: false` is for callers that only want data (export, snapshot, open) and must not consume the user's pending events. */
+export async function callTool(ctx: Ctx, name: string, rawArgs: unknown, signal?: AbortSignal, opts: { attachEvents?: boolean } = {}): Promise<Result> {
   const def = TOOLS.find((t) => t.name === name);
   if (!def) throw new ToolError(`unknown tool '${name}'`);
   const parsed = def.schema.safeParse(rawArgs ?? {});
@@ -31,7 +32,7 @@ export async function callTool(ctx: Ctx, name: string, rawArgs: unknown, signal?
   const board: string = args.board ?? 'main';
   try {
     const result = await run(ctx, name as ToolName, board, args, signal);
-    if (name !== 'board_events') {
+    if (name !== 'board_events' && opts.attachEvents !== false) {
       const ev = ctx.events.take(board);
       if (ev.length) result.user_events = ev;
     }

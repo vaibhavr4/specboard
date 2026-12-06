@@ -8,3 +8,12 @@ web/dist/
 *.log
 .DS_Store
 coverage/
+.envrc
+*.pem
+*.key
+auth.json
+daemon.json
+daemon.log
+boards/
+*.corrupt-*
+.playwright-mcp/

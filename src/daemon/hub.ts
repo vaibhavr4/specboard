@@ -2,27 +2,11 @@
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
-import { z } from 'zod';
-import { Id, type Board, type ClientMsg, type Playback, type ServerMsg, type UserEvent } from '../shared/protocol.js';
+import { ClientMsgSchema, Id, type Board, type ClientMsg, type Playback, type ServerMsg, type UserEvent } from '../shared/protocol.js';
 import type { BoardStore } from './store.js';
-import type { EventQueue } from './events.js';
 
-const PlaybackSchema = z.object({
-  stepId: z.string().max(64).nullable(),
-  status: z.enum(['idle', 'playing', 'paused', 'done']),
-});
-const ClientMsgSchema = z.discriminatedUnion('t', [
-  z.object({
-    t: z.literal('event'),
-    event: z.discriminatedUnion('type', [
-      z.object({ type: z.literal('question'), text: z.string().min(1).max(2000), via: z.enum(['voice', 'text']), stepId: z.string().max(64).optional(), selection: z.array(z.string().max(130)).max(50).optional() }),
-      z.object({ type: z.literal('stop'), stepId: z.string().max(64).optional() }),
-      z.object({ type: z.literal('resume'), stepId: z.string().max(64).optional() }),
-    ]),
-  }),
-  z.object({ t: z.literal('playback'), playback: PlaybackSchema, entry: z.object({ stepId: z.string().max(64), text: z.string().max(4000) }).optional() }),
-  z.object({ t: z.literal('moved'), moves: z.array(z.object({ id: z.string().max(130), x: z.number().finite(), y: z.number().finite() })).max(300) }),
-]);
+const MAX_CLIENTS = 64;
+const MAX_CLIENTS_PER_BOARD = 16;
 
 interface Client { ws: WebSocket; board: string; tokens: number; refilled: number }
 
@@ -31,14 +15,14 @@ export class Hub {
   private clients = new Set<Client>();
   private snapshots = new Map<string, (png: Buffer) => void>();
 
-  constructor(private store: BoardStore, private events: EventQueue, private onUserEvent: (board: string, ev: UserEvent) => void) {
+  constructor(private store: BoardStore, private onUserEvent: (board: string, ev: UserEvent) => void) {
     store.on('change', (id: string, board: Board, playback: Playback, reset: boolean) => this.broadcast(id, { t: 'state', board, playback, reset }));
   }
 
   /** Called by the HTTP server after Host/Origin/token checks. */
   upgrade(req: IncomingMessage, socket: import('node:stream').Duplex, head: Buffer, boardId: string): void {
     const parsed = Id.safeParse(boardId);
-    if (!parsed.success) { socket.destroy(); return; }
+    if (!parsed.success || this.clients.size >= MAX_CLIENTS || this.viewers(parsed.data) >= MAX_CLIENTS_PER_BOARD) { socket.destroy(); return; }
     this.wss.handleUpgrade(req, socket, head, (ws) => this.attach(ws, parsed.data));
   }
 
@@ -50,7 +34,7 @@ export class Hub {
     ws.on('message', (data, isBinary) => {
       if (isBinary || !this.allow(client)) return;
       let msg: ClientMsg;
-      try { msg = ClientMsgSchema.parse(JSON.parse(data.toString())) as ClientMsg; } catch { return; }
+      try { msg = ClientMsgSchema.parse(JSON.parse(data.toString())); } catch { return; }
       this.handle(client, msg);
     });
     this.send(client, { t: 'state', board: this.store.open(board), playback: this.store.playback(board), reset: true });

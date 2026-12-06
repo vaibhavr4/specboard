@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // specboard CLI: for humans, and for agent harnesses that have a shell but no MCP.
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { callRemote, ensureDaemon } from '../client/api.js';
+import { callRemote, ensureDaemon, knownPort, launchUrl, verifiedHealth } from '../client/api.js';
 import { dataDir } from '../daemon/config.js';
 import { loadToken } from '../daemon/security.js';
 import { GUIDE, TOOLS } from '../shared/tools.js';
@@ -11,7 +11,7 @@ import { GUIDE, TOOLS } from '../shared/tools.js';
 const HELP = `specboard - live whiteboard + voice presenter for AI agents
 
   specboard daemon start|stop|status      manage the background daemon  (start --foreground to run in this terminal)
-  specboard open [board] [--print-url]    open the board in your browser (--print-url prints a link that includes your access token)
+  specboard open [board] [--print-url]    open the board in your browser (--print-url prints a single-use link that expires in 60 s)
   specboard call <tool> [--board id] [--args '<json>' | --file path | -]
                                           call any tool: ${TOOLS.map((t) => t.name).join(', ')}
   specboard events [board] [--wait 20]    wait for the user's next question/event
@@ -46,24 +46,24 @@ async function daemon(argv: string[]): Promise<void> {
   } else if (sub === 'stop') {
     const f = join(dataDir(), 'daemon.json');
     if (!existsSync(f)) { console.log('daemon is not running'); return; }
-    const { pid } = JSON.parse(readFileSync(f, 'utf8')) as { pid: number };
-    try { process.kill(pid, 'SIGTERM'); console.log('stopped'); } catch { console.log('daemon is not running'); }
+    const info = JSON.parse(readFileSync(f, 'utf8')) as { pid: number; port: number };
+    const h = await verifiedHealth(`http://127.0.0.1:${info.port}`, loadToken(dataDir()));
+    if (!h || h.pid !== info.pid) { rmSync(f, { force: true }); console.log('daemon is not running (removed a stale daemon.json)'); return; } // never signal a recycled pid
+    process.kill(h.pid, 'SIGTERM');
+    console.log('stopped');
   } else if (sub === 'status') {
-    try {
-      const r = await fetch(`http://127.0.0.1:${JSON.parse(readFileSync(join(dataDir(), 'daemon.json'), 'utf8')).port}/api/health`, { signal: AbortSignal.timeout(1000) });
-      console.log(r.ok ? 'running' : 'not healthy');
-    } catch { console.log('not running'); }
+    const h = await verifiedHealth(`http://127.0.0.1:${knownPort(dataDir())}`, loadToken(dataDir()));
+    console.log(h ? `running (pid ${h.pid}, v${h.version})` : 'not running');
   } else { console.log(HELP); process.exitCode = 1; }
 }
 
 async function open(argv: string[]): Promise<void> {
   const { values, positionals } = parseArgs({ args: argv, options: { 'print-url': { type: 'boolean' } }, allowPositionals: true });
   const board = positionals[0] ?? 'main';
-  const r = await ensureDaemon();
-  const res = await callRemote('board_open', { board, open_browser: true });
+  await ensureDaemon();
+  const res = await callRemote('board_open', { board, open_browser: true }, { events: false });
   console.log(res.opened_browser ? `Opened ${res.url}` : `Board ready at ${res.url} (a browser tab is already viewing it, or none could be opened)`);
-  if (values['print-url']) console.log(`${res.url}#t=${loadToken(dataDir())}`);
-  void r;
+  if (values['print-url']) console.log(`${await launchUrl(res.url)}\n(single-use link, valid for 60 seconds)`);
 }
 
 async function readArgs(values: { args?: string; file?: string }, positionals: string[]): Promise<unknown> {
@@ -92,13 +92,13 @@ async function call(argv: string[]): Promise<void> {
 
 async function events(argv: string[]): Promise<void> {
   const { values, positionals } = parseArgs({ args: argv, options: callOptions, allowPositionals: true });
-  const { ok: _ok, ...res } = await callRemote('board_events', { board: positionals[0] ?? 'main', wait_seconds: Number(values.wait ?? 0) });
+  const { ok: _ok, ...res } = await callRemote('board_events', { board: positionals[0] ?? 'main', wait_seconds: Math.min(25, Math.max(0, Number(values.wait ?? 0) || 0)) });
   console.log(JSON.stringify(res, null, 2));
 }
 
 async function snapshot(argv: string[]): Promise<void> {
   const { values, positionals } = parseArgs({ args: argv, options: callOptions, allowPositionals: true });
-  const res = await callRemote('board_snapshot', { board: positionals[0] ?? 'main' });
+  const res = await callRemote('board_snapshot', { board: positionals[0] ?? 'main' }, { events: false });
   const out = values.out ?? 'board.png';
   writeFileSync(out, Buffer.from(res.image.base64, 'base64'));
   console.log(`saved ${out} (${res.bytes} bytes)`);
@@ -106,7 +106,7 @@ async function snapshot(argv: string[]): Promise<void> {
 
 async function exportBoard(argv: string[]): Promise<void> {
   const { values, positionals } = parseArgs({ args: argv, options: callOptions, allowPositionals: true });
-  const res = await callRemote('board_get', { board: positionals[0] ?? 'main', full: true });
+  const res = await callRemote('board_get', { board: positionals[0] ?? 'main', full: true }, { events: false });
   const out = values.out ?? `${positionals[0] ?? 'main'}.specboard.json`;
   writeFileSync(out, `${JSON.stringify(res.board, null, 2)}\n`);
   console.log(`saved ${out}`);

@@ -47,7 +47,7 @@ export class Player {
     void this.loop(start);
   }
 
-  /** Pause. `silent` is for agent-initiated pauses (no "stop" semantic is implied by the caller). */
+  /** Pause playback; the caller decides whether the agent is told (a user Stop is, an agent pause cue is not). */
   pause(): void {
     if (this.status !== 'playing') return;
     this.cancel();
@@ -64,8 +64,6 @@ export class Player {
     else { this.index = index; this.midStep = false; this.status = 'paused'; this.deps.enter(index, this.deps.steps()[index]!); this.deps.report(this.playback()); }
   }
   gotoId(stepId: string, autoplay = true): void { this.goto(this.deps.steps().findIndex((s) => s.id === stepId), autoplay); }
-  next(): void { this.goto(Math.min(this.index + 1, this.deps.steps().length - 1), this.status === 'playing'); }
-  prev(): void { this.goto(Math.max(this.index - 1, 0), this.status === 'playing'); }
 
   private cancel(): void {
     this.run++;
@@ -73,9 +71,17 @@ export class Player {
     this.ac = null;
   }
 
-  private async loop(from: number): Promise<void> {
+  private loop(from: number): Promise<void> {
     this.cancel();
     const run = this.run;
+    return this.runSteps(from, run).catch((e) => {
+      // A failing dependency must never leave the UI believing it is still playing.
+      if (run === this.run) { this.status = 'paused'; this.midStep = true; this.deps.report(this.playback()); }
+      console.error('[specboard] player error:', e instanceof Error ? e.name : 'unknown');
+    });
+  }
+
+  private async runSteps(from: number, run: number): Promise<void> {
     for (let i = from; i < this.deps.steps().length; i++) {
       if (run !== this.run) return;
       const step = this.deps.steps()[i]!;
@@ -112,7 +118,7 @@ export class Player {
 
   /** Cues the player handles itself. Returns true if consumed. */
   private control(c: Cue, run: number): boolean {
-    if (c.cue === 'goto') { queueMicrotask(() => run === this.run && this.gotoId(c.step)); return true; }
+    if (c.cue === 'goto') { setTimeout(() => run === this.run && this.gotoId(c.step), 0); return true; } // a task, not a microtask: a jump chain can never starve the event loop
     if (c.cue === 'pause') { queueMicrotask(() => run === this.run && this.pause()); return true; }
     if (c.cue === 'play') return true;
     return false;

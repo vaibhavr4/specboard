@@ -45,7 +45,7 @@ describe('specboard over MCP', () => {
   it('runs the draw -> present -> listen -> refine loop with the daemon auto-started', async () => {
     const open = await call('board_open', { board: 'spec', title: 'Spec', open_browser: false });
     expect(open.json.url).toContain(`:${port}/b/spec`);
-    expect(open.text).not.toMatch(/#t=|token/i); // the access token never reaches the agent
+    expect(open.text).not.toMatch(/#[tc]=|token/i); // neither the access token nor a launch code ever reaches the agent
 
     const draw = await call('board_draw', { board: 'spec', ops: [
       { op: 'section', id: 'hld', title: 'HLD' }, { op: 'node', id: 'a', label: 'A', section: 'hld' }, { op: 'node', id: 'b', label: 'B', section: 'hld' }, { op: 'edge', from: 'a', to: 'b' },

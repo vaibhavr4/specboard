@@ -1,6 +1,7 @@
 // Speech-to-text and text-to-speech proxies to OpenAI-compatible endpoints.
 // Upstream URLs and keys come ONLY from the daemon's environment: the browser never supplies or sees them.
 import { LIMITS } from '../shared/protocol.js';
+import { cleanSecret } from './security.js';
 
 export interface VoiceConfig {
   stt?: { url: string; key?: string; model: string; language?: string };
@@ -13,7 +14,8 @@ export class VoiceError extends Error {
 
 function checkedUrl(name: string, raw: string | undefined): string | undefined {
   if (!raw) return undefined;
-  const u = new URL(raw); // throws on garbage: fail at startup, not at first request
+  let u: URL;
+  try { u = new URL(raw); } catch { throw new Error(`${name} is not a valid URL`); } // never echo the value: it may hold credentials
   if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error(`${name} must be http(s)`);
   if (u.protocol === 'http:' && !['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname)) {
     console.error(`[specboard] warning: ${name} is plain http to a non-local host; any API key will be sent unencrypted`);
@@ -25,8 +27,8 @@ export function voiceFromEnv(env: NodeJS.ProcessEnv): VoiceConfig {
   const stt = checkedUrl('SPECBOARD_STT_URL', env.SPECBOARD_STT_URL);
   const tts = checkedUrl('SPECBOARD_TTS_URL', env.SPECBOARD_TTS_URL);
   return {
-    stt: stt ? { url: stt, key: env.SPECBOARD_STT_KEY, model: env.SPECBOARD_STT_MODEL ?? 'whisper-1', language: env.SPECBOARD_STT_LANGUAGE } : undefined,
-    tts: tts ? { url: tts, key: env.SPECBOARD_TTS_KEY, model: env.SPECBOARD_TTS_MODEL ?? 'tts-1', voice: env.SPECBOARD_TTS_VOICE ?? 'alloy' } : undefined,
+    stt: stt ? { url: stt, key: cleanSecret('SPECBOARD_STT_KEY', env.SPECBOARD_STT_KEY), model: env.SPECBOARD_STT_MODEL ?? 'whisper-1', language: env.SPECBOARD_STT_LANGUAGE } : undefined,
+    tts: tts ? { url: tts, key: cleanSecret('SPECBOARD_TTS_KEY', env.SPECBOARD_TTS_KEY), model: env.SPECBOARD_TTS_MODEL ?? 'tts-1', voice: env.SPECBOARD_TTS_VOICE ?? 'alloy' } : undefined,
   };
 }
 
@@ -43,8 +45,12 @@ export async function transcribe(cfg: VoiceConfig['stt'], audio: Buffer, content
   form.set('response_format', 'json');
   if (cfg.language) form.set('language', cfg.language);
   const res = await upstream(cfg.url, { method: 'POST', body: form }, cfg.key);
-  const data = JSON.parse(await readCapped(res, 1024 * 1024)) as { text?: unknown };
-  if (typeof data.text !== 'string') throw new VoiceError(502, 'speech-to-text upstream returned no text');
+  let data: { text?: unknown };
+  try { data = JSON.parse(await readCapped(res, 1024 * 1024)) as { text?: unknown }; } catch (e) {
+    if (e instanceof VoiceError) throw e;
+    throw new VoiceError(502, 'speech-to-text upstream returned invalid JSON');
+  }
+  if (typeof data?.text !== 'string') throw new VoiceError(502, 'speech-to-text upstream returned no text');
   return data.text.trim();
 }
 
@@ -56,8 +62,9 @@ export async function synthesize(cfg: VoiceConfig['tts'], text: string): Promise
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ model: cfg.model, input: text, voice: cfg.voice, response_format: 'mp3' }),
   }, cfg.key);
-  const audio = await readCappedBuffer(res, LIMITS.maxAudioBytes);
-  return { audio, contentType: res.headers.get('content-type')?.split(';')[0] ?? 'audio/mpeg' };
+  const contentType = res.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? 'audio/mpeg';
+  if (!contentType.startsWith('audio/')) throw new VoiceError(502, 'voice upstream returned a non-audio response');
+  return { audio: await readCappedBuffer(res, LIMITS.maxAudioBytes), contentType };
 }
 
 async function upstream(url: string, init: RequestInit, key?: string): Promise<Response> {

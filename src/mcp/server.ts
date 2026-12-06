@@ -11,7 +11,7 @@ export async function runMcp(): Promise<void> {
   for (const tool of TOOLS) {
     server.registerTool(tool.name, { description: tool.description, inputSchema: tool.schema.shape }, async (args: Record<string, unknown>, extra: { signal: AbortSignal }) => {
       try {
-        const { ok: _ok, image, ...rest } = await callRemote(tool.name, args, extra.signal);
+        const { ok: _ok, image, ...rest } = await callRemote(tool.name, args, { signal: extra.signal });
         const content: Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }> = [
           { type: 'text', text: JSON.stringify(rest) },
         ];

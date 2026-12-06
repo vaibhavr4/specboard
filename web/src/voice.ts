@@ -3,6 +3,19 @@ export interface Speaker {
   speak(text: string, onSentence: (start: number, end: number) => void, signal: AbortSignal): Promise<void>;
 }
 export interface Listener { stop(): Promise<string>; cancel(): void }
+
+/** Speech for ad-hoc agent replies: runs in order, so an answer is never cut off by the next thing. */
+export class SpeechQueue {
+  private chain: Promise<void> = Promise.resolve();
+  private ac = new AbortController();
+  say(run: (signal: AbortSignal) => Promise<void>): void {
+    const { signal } = this.ac;
+    this.chain = this.chain.then(() => (signal.aborted ? undefined : run(signal))).catch(() => {});
+  }
+  /** The user took the floor: stop what is playing and drop what is queued. */
+  abort(): void { this.ac.abort(); this.ac = new AbortController(); }
+  idle(): Promise<void> { return this.chain; }
+}
 export type AuthFetch = (path: string, init?: RequestInit) => Promise<Response>;
 
 export function splitSentences(text: string): { text: string; start: number; end: number }[] {
@@ -69,6 +82,7 @@ export function serverSpeaker(authFetch: AuthFetch): Speaker {
   return {
     speak: async (text, onSentence, signal) => {
       const urls = new Map<number, Promise<string | null>>();
+      const release = () => { for (const p of urls.values()) void p.then((u) => u && URL.revokeObjectURL(u)); };
       await bySentence(text, onSentence, signal, async (s, i, all) => {
         urls.set(i, urls.get(i) ?? fetchAudio(s, signal));
         if (all[i + 1] !== undefined && !urls.has(i + 1)) urls.set(i + 1, fetchAudio(all[i + 1]!, signal));
@@ -82,7 +96,7 @@ export function serverSpeaker(authFetch: AuthFetch): Speaker {
           signal.addEventListener('abort', onAbort, { once: true });
           a.play().catch(finish);
         });
-      });
+      }).finally(release);
     },
   };
 }
@@ -121,12 +135,13 @@ export function startWebSpeech(onInterim: (text: string) => void): Listener {
 export async function startRecorder(authFetch: AuthFetch): Promise<Listener> {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
   const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find((m) => MediaRecorder.isTypeSupported(m)) ?? '';
-  const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+  const release = () => stream.getTracks().forEach((t) => t.stop());
+  let rec: MediaRecorder;
+  try { rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined); } catch (e) { release(); throw e; }
   const chunks: Blob[] = [];
   rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-  const release = () => stream.getTracks().forEach((t) => t.stop());
   const stopped = new Promise<void>((r) => (rec.onstop = () => r()));
-  rec.start();
+  try { rec.start(); } catch (e) { release(); throw e; }
   return {
     stop: async () => {
       rec.stop(); await stopped; release();

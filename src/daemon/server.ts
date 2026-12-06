@@ -1,6 +1,7 @@
 // The daemon: ONE long-lived process per user. Holds boards, serves the page, speaks WS to it,
 // and exposes the tool API that the MCP server / CLI / curl all use. Binds to 127.0.0.1 only.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, normalize, resolve } from 'node:path';
@@ -9,7 +10,7 @@ import { TOOL_NAMES } from '../shared/tools.js';
 import { VERSION } from './config.js';
 import { EventQueue } from './events.js';
 import { Hub } from './hub.js';
-import { bearer, hostAllowed, originAllowed, tokenOk } from './security.js';
+import { NONCE, bearer, healthProof, hostAllowed, originAllowed, tokenOk } from './security.js';
 import { BoardStore } from './store.js';
 import { ToolError, callTool, type Ctx } from './tools.js';
 import { VoiceError, synthesize, transcribe, type VoiceConfig } from './voice.js';
@@ -42,15 +43,33 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     events.push(board, ev);
     if (opts.webhook) void notify(opts.webhook, board, ev);
   };
-  const hub = new Hub(store, events, pushEvent);
+  const hub = new Hub(store, pushEvent);
 
   let actualPort = opts.port;
   const pageUrl = (board: string) => `http://127.0.0.1:${actualPort}/b/${board}`;
+  // Single-use, short-lived codes let the page trade for the access token itself, so the token never appears in a
+  // URL, process arguments, browser history or an agent's context.
+  const launchCodes = new Map<string, number>();
+  const mintLaunchCode = (): string => {
+    const now = Date.now();
+    for (const [c, exp] of launchCodes) if (exp < now) launchCodes.delete(c);
+    if (launchCodes.size >= 20) launchCodes.delete(launchCodes.keys().next().value!);
+    const code = randomBytes(24).toString('base64url');
+    launchCodes.set(code, now + 60_000);
+    return code;
+  };
+  const redeemLaunchCode = (code: unknown): boolean => {
+    if (typeof code !== 'string') return false;
+    const exp = launchCodes.get(code);
+    launchCodes.delete(code);
+    return exp !== undefined && exp >= Date.now();
+  };
+
   const ctx: Ctx = {
     store, events, hub,
     url: pageUrl,
     openBrowser: (board) => {
-      const url = `${pageUrl(board)}#t=${opts.token}`;
+      const url = `${pageUrl(board)}#c=${mintLaunchCode()}`;
       if (opts.openBrowser) { opts.openBrowser(url); return true; }
       return launchBrowser(url);
     },
@@ -58,7 +77,8 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
 
   const server = createServer((req, res) => {
     handle(req, res).catch((e) => {
-      console.error('[specboard] unhandled request error:', (e as Error).message);
+      if (e instanceof BodyError && !res.headersSent) return json(res, e.status, { ok: false, error: e.message });
+      console.error('[specboard] unhandled request error:', (e as Error).name);
       if (!res.headersSent) json(res, 500, { ok: false, error: 'internal error' });
       else res.end();
     });
@@ -69,10 +89,20 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (!hostAllowed(req.headers.host, actualPort)) return json(res, 403, { ok: false, error: 'forbidden host' });
     if (!originAllowed(req.headers.origin, actualPort, opts.devOrigin)) return json(res, 403, { ok: false, error: 'forbidden origin' });
-    const url = new URL(req.url ?? '/', `http://${req.headers.host}`);
+    const url = parseUrl(req.url);
+    if (!url) return json(res, 400, { ok: false, error: 'bad request' });
     const path = url.pathname;
 
-    if (path === '/api/health') return json(res, 200, { ok: true, name: 'specboard', version: VERSION });
+    if (path === '/api/health') {
+      // With a nonce, also prove we hold the token, so clients never hand it to a look-alike on this port.
+      const nonce = url.searchParams.get('nonce') ?? '';
+      return json(res, 200, { ok: true, name: 'specboard', version: VERSION, pid: process.pid, ...(NONCE.test(nonce) ? { proof: healthProof(opts.token, nonce) } : {}) });
+    }
+    if (path === '/api/session' && req.method === 'POST') {
+      // The page trades its single-use launch code (from the URL fragment) for the token.
+      const body = (await readJson(req, 1024)) as { code?: unknown };
+      return redeemLaunchCode(body?.code) ? json(res, 200, { ok: true, token: opts.token }) : json(res, 401, { ok: false, error: 'invalid or expired launch code' });
+    }
     if (path.startsWith('/api/')) {
       // Tokens are accepted in the Authorization header only on HTTP (query tokens are for WebSocket upgrades).
       if (!tokenOk(bearer(req.headers.authorization), opts.token)) return json(res, 401, { ok: false, error: 'unauthorized' });
@@ -93,22 +123,14 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       const ac = new AbortController();
       res.on('close', () => ac.abort());
       try {
-        return json(res, 200, { ok: true, ...(await callTool(ctx, name, args, ac.signal)) });
+        return json(res, 200, { ok: true, ...(await callTool(ctx, name, args, ac.signal, { attachEvents: req.headers['x-specboard-events'] !== 'none' })) });
       } catch (e) {
         if (e instanceof ToolError) return json(res, 400, { ok: false, error: e.message });
         throw e;
       }
     }
-    const m = /^\/api\/boards\/([^/]+)\/events$/.exec(path);
-    if (method === 'GET' && m) {
-      const ac = new AbortController();
-      res.on('close', () => ac.abort());
-      try {
-        return json(res, 200, { ok: true, ...(await callTool(ctx, 'board_events', { board: decodeURIComponent(m[1]!), wait_seconds: Number(url.searchParams.get('wait') ?? 0) }, ac.signal)) });
-      } catch (e) {
-        if (e instanceof ToolError) return json(res, 400, { ok: false, error: e.message });
-        throw e;
-      }
+    if (method === 'POST' && path === '/api/launch') {
+      return json(res, 200, { ok: true, code: mintLaunchCode(), expires_in: 60 });
     }
     if (method === 'GET' && path === '/api/config') {
       return json(res, 200, { ok: true, version: VERSION, voice: { stt: !!opts.voice.stt, tts: !!opts.voice.tts } });
@@ -125,7 +147,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         const body = (await readJson(req, 16 * 1024)) as { text?: unknown };
         if (typeof body.text !== 'string') throw new VoiceError(400, 'text is required');
         const { audio, contentType } = await synthesize(opts.voice.tts, body.text);
-        res.writeHead(200, { 'content-type': contentType, 'content-length': audio.length, 'cache-control': 'no-store' });
+        res.writeHead(200, { 'content-type': contentType, 'content-length': audio.length, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
         return void res.end(audio);
       } catch (e) { return voiceError(res, e); }
     }
@@ -143,17 +165,22 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       return void text(res, 503, 'The web UI is not built. Run: npm run build:web');
     }
     const spa = path === '/' || path.startsWith('/b/');
-    const rel = spa ? 'index.html' : normalize(decodeURIComponent(path)).replace(/^([/\\])+/, '');
+    let rel = 'index.html';
+    if (!spa) {
+      try { rel = normalize(decodeURIComponent(path)).replace(/^([/\\])+/, ''); } catch { return void text(res, 400, 'bad request'); }
+    }
     const file = resolve(root, rel);
     if (!file.startsWith(`${root}/`) || !existsSync(file) || !statSync(file).isFile()) return void text(res, 404, 'not found');
+    const type = MIME[extname(file).toLowerCase()] ?? 'application/octet-stream';
+    const isHtml = type.startsWith('text/html');
     const headers: Record<string, string> = {
-      'content-type': MIME[extname(file)] ?? 'application/octet-stream',
+      'content-type': type,
       'x-content-type-options': 'nosniff',
       'referrer-policy': 'no-referrer',
       'x-frame-options': 'DENY',
-      'cache-control': spa ? 'no-store' : 'public, max-age=3600',
+      'cache-control': isHtml ? 'no-store' : 'public, max-age=3600',
     };
-    if (spa) {
+    if (isHtml) { // every HTML response, however it was reached (/, /b/x, /index.html, case variants)
       headers['content-security-policy'] = [
         "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data: blob:", "font-src 'self' data:", "media-src 'self' blob:",
@@ -166,10 +193,11 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
   }
 
   server.on('upgrade', (req, socket, head) => {
-    const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'x'}`);
-    const ok = url.pathname === '/ws' && hostAllowed(req.headers.host, actualPort)
+    socket.on('error', () => { /* client vanished mid-handshake */ });
+    const url = parseUrl(req.url);
+    const ok = !!url && url.pathname === '/ws' && hostAllowed(req.headers.host, actualPort)
       && originAllowed(req.headers.origin, actualPort, opts.devOrigin) && authed(req, url);
-    if (!ok) { socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n'); socket.destroy(); return; }
+    if (!ok || !url) { socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n'); socket.destroy(); return; }
     hub.upgrade(req, socket, head, url.searchParams.get('board') ?? 'main');
   });
 
@@ -191,6 +219,12 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
   };
 }
 
+/** Parse a request target without ever throwing. Always origin-form ("/..."); never lets the target pick the host. */
+function parseUrl(raw: string | undefined): URL | null {
+  if (!raw || raw[0] !== '/') return null;
+  try { return new URL(`http://127.0.0.1${raw}`); } catch { return null; }
+}
+
 function json(res: ServerResponse, status: number, body: unknown): void {
   const data = JSON.stringify(body);
   res.writeHead(status, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data), 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
@@ -203,7 +237,7 @@ function text(res: ServerResponse, status: number, body: string): void {
 function voiceError(res: ServerResponse, e: unknown): void {
   if (e instanceof VoiceError) return json(res, e.status, { ok: false, error: e.message });
   if (e instanceof BodyError) return json(res, e.status, { ok: false, error: e.message });
-  console.error('[specboard] voice error:', (e as Error).message);
+  console.error('[specboard] voice error:', (e as Error).name);
   json(res, 502, { ok: false, error: 'voice request failed' });
 }
 

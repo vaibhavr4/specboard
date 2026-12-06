@@ -47,6 +47,6 @@ export class EventQueue {
       q.waiters.add(done);
       signal?.addEventListener('abort', done, { once: true });
     });
-    return this.take(board);
+    return signal?.aborted ? [] : this.take(board); // a dead connection must not swallow events
   }
 }

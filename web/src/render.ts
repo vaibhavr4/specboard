@@ -6,6 +6,13 @@ import type { Board, NodeKind } from '@shared/protocol';
 
 export const PREFIX = 'sb-';
 
+/** Deterministic roughness seed per element, so outlines do not re-draw differently on every update. */
+function seedOf(id: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i++) h = Math.imul(h ^ id.charCodeAt(i), 16777619);
+  return (h >>> 0) % 2 ** 31;
+}
+
 const STYLE: Record<NodeKind, { shape: 'rectangle' | 'ellipse'; stroke: string; bg: string; dashed?: boolean }> = {
   default: { shape: 'rectangle', stroke: '#495057', bg: '#f1f3f5' },
   service: { shape: 'rectangle', stroke: '#1971c2', bg: '#d0ebff' },
@@ -33,7 +40,7 @@ export function buildElements(board: Board, visible: Set<string>): ExcalidrawEle
     if (s.id === MAIN_SECTION || !visible.has(s.id)) continue;
     const f = sectionFrame(board, s);
     sk.push({
-      type: 'rectangle', id: `${PREFIX}sec-${s.id}`, x: f.x, y: f.y, width: f.w, height: f.h,
+      type: 'rectangle', id: `${PREFIX}sec-${s.id}`, seed: seedOf(s.id), x: f.x, y: f.y, width: f.w, height: f.h,
       strokeColor: '#adb5bd', backgroundColor: 'transparent', strokeStyle: 'dashed', strokeWidth: 1, roughness: 0,
       roundness: { type: 3 }, locked: true, customData: { sb: s.id },
     });
@@ -45,7 +52,7 @@ export function buildElements(board: Board, visible: Set<string>): ExcalidrawEle
     if (!visible.has(n.id) || n.x === undefined || n.y === undefined) continue;
     const st = STYLE[n.kind];
     sk.push({
-      type: st.shape, id: `${PREFIX}${n.id}`, x: n.x, y: n.y, width: n.w, height: n.h,
+      type: st.shape, id: `${PREFIX}${n.id}`, seed: seedOf(n.id), x: n.x, y: n.y, width: n.w, height: n.h,
       strokeColor: st.stroke, backgroundColor: st.bg, fillStyle: 'solid', strokeWidth: 2, strokeStyle: st.dashed ? 'dashed' : 'solid',
       roundness: st.shape === 'rectangle' ? { type: 3 } : null,
       label: { text: n.label, fontSize: 16 }, customData: { sb: n.id },
@@ -60,7 +67,7 @@ export function buildElements(board: Board, visible: Set<string>): ExcalidrawEle
     const ra = { x: a.x, y: a.y!, w: a.w, h: a.h }, rb = { x: b.x, y: b.y!, w: b.w, h: b.h };
     const p1 = exit(ra, rb), p2 = exit(rb, ra);
     sk.push({
-      type: 'arrow', id: `${PREFIX}e-${id}`, x: p1.x, y: p1.y, points: [[0, 0], [p2.x - p1.x, p2.y - p1.y]],
+      type: 'arrow', id: `${PREFIX}e-${id}`, seed: seedOf(id), x: p1.x, y: p1.y, points: [[0, 0], [p2.x - p1.x, p2.y - p1.y]],
       strokeColor: '#495057', strokeWidth: 2, strokeStyle: e.dashed ? 'dashed' : 'solid', endArrowhead: 'arrow', roughness: 0,
       start: { id: `${PREFIX}${e.from}` }, end: { id: `${PREFIX}${e.to}` },
       ...(e.label ? { label: { text: e.label, fontSize: 14 } } : {}),

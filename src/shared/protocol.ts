@@ -18,8 +18,15 @@ export const LIMITS = {
   maxEvents: 200,
 } as const;
 
-/** Board / node / section ids. Restricted so they are safe in file names and URLs. */
-export const Id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/, 'id must match [A-Za-z0-9][A-Za-z0-9_.-]{0,63}');
+/**
+ * Board / node / section ids. Restricted so they are safe in file names and URLs, and so they can never collide with
+ * `Object.prototype` members (ids key plain objects inside the layout library) or with the `all` reference.
+ */
+export const Id = z.string()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/, 'id must match [A-Za-z0-9][A-Za-z0-9_.-]{0,63}')
+  .refine((v) => v !== 'all' && !(v in Object.prototype), 'that id is reserved, pick another');
+/** Scene coordinate: bounded so a stray value cannot overflow layout or the page. */
+export const Coord = z.number().finite().min(-1e6).max(1e6);
 /** Anything that can be targeted by a cue: node, section, edge (`from:to`) or `all`. */
 export const Ref = z.string().min(1).max(130);
 
@@ -41,8 +48,8 @@ const NodeOp = z.object({
   kind: NodeKind.optional(),
   section: Id.optional(),
   detail: z.string().max(500).optional().describe('Longer note shown on hover / used in transcript context'),
-  x: z.number().finite().optional().describe('Pin an explicit position; omit to auto-layout'),
-  y: z.number().finite().optional(),
+  x: Coord.optional().describe('Pin an explicit position; omit to auto-layout'),
+  y: Coord.optional(),
 });
 const EdgeOp = z.object({
   op: z.literal('edge'),
@@ -61,8 +68,8 @@ const UpdateOp = z.object({
   section: Id.optional(),
   detail: z.string().max(500).optional(),
   dashed: z.boolean().optional(),
-  x: z.number().finite().optional(),
-  y: z.number().finite().optional(),
+  x: Coord.optional(),
+  y: Coord.optional(),
 });
 const RemoveOp = z.object({ op: z.literal('remove'), id: Ref });
 const ClearOp = z.object({ op: z.literal('clear') });
@@ -125,7 +132,20 @@ export type ServerMsg =
   | { t: 'say'; text: string; id: number }
   | { t: 'snapshot'; reqId: string }
   | { t: 'error'; message: string };
-export type ClientMsg =
-  | { t: 'event'; event: UserEvent }
-  | { t: 'playback'; playback: Playback; entry?: { stepId: string; text: string } }
-  | { t: 'moved'; moves: { id: string; x: number; y: number }[] };
+export const ClientMsgSchema = z.discriminatedUnion('t', [
+  z.object({
+    t: z.literal('event'),
+    event: z.discriminatedUnion('type', [
+      z.object({ type: z.literal('question'), text: z.string().min(1).max(2000), via: z.enum(['voice', 'text']), stepId: z.string().max(64).optional(), selection: z.array(z.string().max(130)).max(50).optional() }),
+      z.object({ type: z.literal('stop'), stepId: z.string().max(64).optional() }),
+      z.object({ type: z.literal('resume'), stepId: z.string().max(64).optional() }),
+    ]),
+  }),
+  z.object({
+    t: z.literal('playback'),
+    playback: z.object({ stepId: z.string().max(64).nullable(), status: z.enum(['idle', 'playing', 'paused', 'done']) }),
+    entry: z.object({ stepId: z.string().max(64), text: z.string().max(LIMITS.maxText) }).optional(),
+  }),
+  z.object({ t: z.literal('moved'), moves: z.array(z.object({ id: z.string().max(130), x: Coord, y: Coord })).max(LIMITS.maxNodes) }),
+]);
+export type ClientMsg = z.infer<typeof ClientMsgSchema>;

@@ -1,20 +1,39 @@
 // Local-only access control: token auth + Host/Origin allow-listing (blocks DNS rebinding and drive-by web pages).
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-/** Persistent random token at <dataDir>/auth.json (mode 0600). Never returned to agents or logged. */
+function readToken(f: string): string | undefined {
+  try {
+    const t = (JSON.parse(readFileSync(f, 'utf8')) as { token?: string }).token;
+    if (typeof t === 'string' && t.length >= 32) return t;
+  } catch { /* missing or partial */ }
+  return undefined;
+}
+
+/**
+ * Persistent random token at <dataDir>/auth.json. Never returned to agents or logged.
+ * Permissions are enforced on every start, not just on creation, and creation is exclusive so two
+ * first-run processes cannot overwrite each other's token.
+ */
 export function loadToken(dataDir: string): string {
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  chmodSync(dataDir, 0o700);
   const f = join(dataDir, 'auth.json');
   if (existsSync(f)) {
-    try {
-      const t = (JSON.parse(readFileSync(f, 'utf8')) as { token?: string }).token;
-      if (typeof t === 'string' && t.length >= 32) return t;
-    } catch { /* regenerate below */ }
+    chmodSync(f, 0o600);
+    const t = readToken(f);
+    if (t) return t;
   }
   const token = randomBytes(32).toString('base64url');
-  writeFileSync(f, JSON.stringify({ token }), { mode: 0o600 });
+  try {
+    writeFileSync(f, JSON.stringify({ token }), { mode: 0o600, flag: existsSync(f) ? 'w' : 'wx' });
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+    const t = readToken(f); // lost the race: use the winner's token
+    if (t) return t;
+    throw e;
+  }
   chmodSync(f, 0o600);
   return token;
 }
@@ -28,6 +47,22 @@ export function tokenOk(provided: string | undefined | null, expected: string): 
 export function bearer(header: string | undefined): string | undefined {
   const m = /^Bearer (\S+)$/.exec(header ?? '');
   return m?.[1];
+}
+
+/**
+ * Proof that a process on our port really holds the token. Clients send a random nonce to /api/health and
+ * verify this before ever sending the token, so a squatter on the port cannot harvest it.
+ */
+export const NONCE = /^[0-9a-f]{16,64}$/;
+export function healthProof(token: string, nonce: string): string {
+  return createHmac('sha256', token).update(`specboard-health:${nonce}`).digest('hex');
+}
+
+/** Validate a secret taken from the environment (API key, webhook token) without ever echoing it. */
+export function cleanSecret(name: string, value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  if (value.length > 512 || /[^\x21-\x7e]/.test(value)) throw new Error(`${name} must be printable ASCII without spaces (max 512 chars)`);
+  return value;
 }
 
 export function allowedHosts(port: number): Set<string> {

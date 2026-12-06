@@ -37,7 +37,7 @@ node dist/cli/index.js open demo
 Press **Play**. Hold the **mic** button (or type) to interrupt with a question. In another terminal, play the agent:
 
 ```bash
-node dist/cli/index.js events demo --wait 30          # receive the question
+node dist/cli/index.js events demo --wait 25          # receive the question
 node dist/cli/index.js call board_say  --board demo --args '{"text":"Good question. Adding a retry guard."}'
 node dist/cli/index.js call board_draw --board demo --args '{"ops":[{"op":"node","id":"guard","label":"Retry guard","kind":"note"}]}'
 ```
@@ -78,13 +78,20 @@ Out of the box the page uses the browser's speech recognition and speech synthes
 
 ## Security
 
-Localhost only, per-install random access token, Host/Origin checks against DNS rebinding, strict CSP, size and rate limits, and no secrets ever returned to the page or the agent. The full model is in [docs/security.md](docs/security.md).
+Localhost only, a per-install random access token that is never put in a URL (the browser logs in with a single-use launch code), proof-of-token before any client sends it, Host/Origin checks against DNS rebinding, a strict CSP on every page, size, connection and rate limits, and no secrets ever returned to the page or the agent. The full model is in [docs/security.md](docs/security.md).
 
 ## Status: v0
 
 Verified by automated tests and a real browser run: drawing and layout, progressive reveal, camera and pointer cues, the question and answer loop, node pinning, a full MCP round trip using the official MCP TypeScript SDK client against the stdio server, auth and origin checks, the STT/TTS proxies against fake upstreams.
 
 **Not verified yet**, because they need a human at a microphone or a real harness: actual audio out and in (headless Chromium has no voices; Web Speech and the recorder path are untested end to end), and Codex / Gemini CLI / OpenClaw configuration (they speak the same MCP protocol, but only the SDK client is exercised; Claude Code is the expected first target and its `claude mcp add` command is the documented one). Known gaps: user annotations on the canvas live in the page (the agent can see them via `board_snapshot`), push-to-talk only (no hands-free barge-in), no realtime live-voice mode (GPT/Gemini/Grok live models) yet, and an agent can only react to a question when it next makes a tool call or waits in `board_events`.
+
+## Known limits and next steps
+
+- The page rebuilds the whole Excalidraw scene on every board or step change and every transcript line re-sends the board; both are fine at normal sizes and measurable at the documented limits (300 nodes / 600 edges). A transcript delta message and a per-revision element cache are the next optimisations.
+- `web/src/App.tsx` mixes wiring, audio and scene sync through a ref mirror of state; the planned split moves board, playback and the player into one controller behind `useSyncExternalStore`.
+- Section frames can shift right as a unit when a neighbouring section grows; nodes you drag keep their place within their section.
+- The author email in git history is whatever your `git config user.email` is; use a GitHub noreply address before making a repository public.
 
 ## Layout
 

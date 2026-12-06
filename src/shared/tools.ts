@@ -6,7 +6,7 @@ export const GUIDE = `specboard: a live whiteboard you present on while the user
 
 Workflow
 1. board_open - opens the page in the user's browser (voice, transcript and chat live there).
-2. board_draw - build the diagram: {op:"section"} for each level of detail, {op:"node"}, {op:"edge"}. Use stable ids and re-send an id to refine it. Layout is automatic and existing nodes never move.
+2. board_draw - build the diagram: {op:"section"} for each level of detail, {op:"node"}, {op:"edge"}. Use stable ids and re-send an id to refine it. Layout is automatic: existing nodes keep their place within their section (a whole section may shift right if a neighbour grows) and anything the user dragged stays where they put it.
 3. board_present - narrate like a presenter: ordered steps of {say, section, show, cues}. High-level first, then one section per low-level topic. Elements listed in a step's "show" appear when that step starts.
 4. Listen: call board_events (wait_seconds up to 25) in a loop. The user's questions arrive there and also as "user_events" attached to ANY tool result: treat them as the user speaking to you.
 5. Answer: board_say for a spoken reply, board_draw to fix the diagram, board_present with mode "replace_from" to rewrite the rest of the script, board_cue {cue:"play"} to continue.

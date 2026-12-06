@@ -1,15 +1,24 @@
 import type { ClientMsg, ServerMsg } from '@shared/protocol';
 import type { AuthFetch } from './voice';
 
-/** The access token arrives in the URL fragment (never sent to any server), is kept for this tab, then stripped from the address bar. */
-export const token: string | null = (() => {
-  const m = /[#&]t=([^&]+)/.exec(location.hash);
-  if (m) {
-    try { sessionStorage.setItem('sb-token', m[1]!); } catch { /* private mode */ }
-    history.replaceState(null, '', location.pathname + location.search);
-  }
-  try { return sessionStorage.getItem('sb-token'); } catch { return m?.[1] ?? null; }
-})();
+let token: string | null = null;
+
+/**
+ * The page is opened with a single-use launch code in the URL fragment (never sent to a server, stripped from the
+ * address bar at once). It is traded here for the access token, which then lives only in this tab's sessionStorage.
+ */
+export async function initSession(): Promise<void> {
+  try { token = sessionStorage.getItem('sb-token'); } catch { /* storage unavailable */ }
+  const m = /[#&]c=([^&]+)/.exec(location.hash);
+  if (!m) return;
+  history.replaceState(null, '', location.pathname + location.search);
+  try {
+    const r = await fetch('/api/session', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: decodeURIComponent(m[1]!) }) });
+    if (!r.ok) return;
+    token = ((await r.json()) as { token: string }).token;
+    try { sessionStorage.setItem('sb-token', token); } catch { /* keep in memory only */ }
+  } catch { /* offline: the status pill will say so */ }
+}
 
 export const authFetch: AuthFetch = (path, init = {}) =>
   fetch(path, { ...init, headers: { ...(init.headers as Record<string, string>), authorization: `Bearer ${token}` } });

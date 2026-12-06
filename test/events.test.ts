@@ -38,4 +38,13 @@ describe('EventQueue', () => {
     setTimeout(() => ac.abort(), 20);
     expect(await p).toEqual([]);
   });
+  it('an aborted long-poll does not swallow an event that arrives afterwards', async () => {
+    const q = new EventQueue();
+    const ac = new AbortController();
+    const p = q.wait('b', 5000, ac.signal);
+    ac.abort();
+    q.push('b', { type: 'question', text: 'still here?', via: 'text' });
+    expect(await p).toEqual([]);
+    expect(q.take('b')).toHaveLength(1);
+  });
 });

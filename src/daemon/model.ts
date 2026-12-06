@@ -84,8 +84,8 @@ export function applyOps(input: Board, ops: Op[]): ApplyResult {
       }
       case 'node': {
         if ((op.x === undefined) !== (op.y === undefined)) throw new OpError('give both x and y, or neither');
-        const sec = ensureSection(op.section ?? MAIN_SECTION);
         let n = nodeOf(op.id);
+        const sec = ensureSection(op.section ?? n?.section ?? MAIN_SECTION); // re-sending an id without `section` keeps it where it is
         if (!n) {
           if (taken(op.id)) throw new OpError(`id '${op.id}' is already used by a section or edge`);
           if (board.nodes.length >= LIMITS.maxNodes) throw new OpError(`too many nodes (max ${LIMITS.maxNodes})`);
@@ -214,8 +214,8 @@ function nextSectionAnchor(board: Board): { x: number; y: number } {
 }
 
 /**
- * Place nodes that have no position yet. Pinned nodes (placed earlier, or moved by the user) never move:
- * dagre lays out the whole section, then new nodes are translated to match the pinned ones.
+ * Place nodes that have no position yet. Pinned nodes (placed earlier, or moved by the user) keep their position
+ * within the section: dagre lays out the whole section, then new nodes are translated to match the pinned ones.
  */
 function layoutSection(board: Board, secId: string): void {
   const sec = board.sections.find((s) => s.id === secId);
@@ -236,8 +236,9 @@ function layoutSection(board: Board, secId: string): void {
   const placed = nodes.filter((n) => n.x !== undefined && n.y !== undefined);
   let dx: number, dy: number;
   if (placed.length) {
-    dx = placed.reduce((a, n) => a + (n.x! - topLeft(n).x), 0) / placed.length;
-    dy = placed.reduce((a, n) => a + (n.y! - topLeft(n).y), 0) / placed.length;
+    // Median, not mean: one node the user dragged far away must not drag every new node with it.
+    dx = median(placed.map((n) => n.x! - topLeft(n).x));
+    dy = median(placed.map((n) => n.y! - topLeft(n).y));
   } else {
     dx = sec.x + PAD - Math.min(...nodes.map((n) => topLeft(n).x));
     dy = sec.y + TITLE_H + PAD - Math.min(...nodes.map((n) => topLeft(n).y));
@@ -251,6 +252,12 @@ function layoutSection(board: Board, secId: string): void {
   }
 }
 
+function median(xs: number[]): number {
+  const s = [...xs].sort((a, b) => a - b);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m]! : (s[m - 1]! + s[m]!) / 2;
+}
+
 function collides(board: Board, n: NodeModel): boolean {
   const m = 12;
   return board.nodes.some((o) =>
@@ -258,7 +265,7 @@ function collides(board: Board, n: NodeModel): boolean {
     n.x! < o.x + o.w + m && n.x! + n.w + m > o.x && n.y! < o.y + o.h + m && n.y! + n.h + m > o.y);
 }
 
-/** If a section grew into its right-hand neighbour, push the neighbour (and its nodes) right. */
+/** If a section grew into its right-hand neighbour, shift that whole section right as a unit (relative layout inside it is kept). */
 function resolveSectionOverlaps(board: Board): void {
   const order = [...board.sections].sort((a, b) => a.y - b.y || a.x - b.x);
   for (let i = 0; i < order.length; i++) {

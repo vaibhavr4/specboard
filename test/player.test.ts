@@ -106,4 +106,23 @@ describe('Player', () => {
     await sleep(150);
     expect(r.entries).toEqual(['a', 'z']);
   });
+
+  it('a forward goto skips steps and a chain of jumps cannot starve timers', async () => {
+    const r = rig([{ id: 'a', say: 'One.', cues: [{ cue: 'goto', step: 'c' }] }, { id: 'b', say: 'Never.' }, { id: 'c', say: 'Three.' }]);
+    let ticked = false;
+    setTimeout(() => (ticked = true), 5);
+    r.p.play();
+    await sleep(80);
+    expect(r.entries).toEqual(['a', 'c']);
+    expect(ticked).toBe(true);
+  });
+
+  it('a failing speaker leaves the player paused and reports it, never stuck on "playing"', async () => {
+    const reports: Playback[] = [];
+    const p = new Player({ steps: () => steps, gap: 1, speak: async () => { throw new Error('boom'); }, enter: () => {}, cue: () => {}, report: (pb) => reports.push(pb) });
+    p.play();
+    await sleep(30);
+    expect(p.status).toBe('paused');
+    expect(reports.at(-1)).toMatchObject({ status: 'paused' });
+  });
 });

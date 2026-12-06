@@ -6,7 +6,7 @@ specboard is harness-agnostic by construction: all state lives in one local daem
 |---|---|---|
 | **MCP (stdio)** | Any harness with MCP support (Claude Code, Codex, Gemini CLI, Cursor, ...) | Register `node /abs/path/dist/mcp/server.js` as a stdio server. The server auto-starts the daemon. |
 | **CLI** | Harnesses with a shell but no MCP, or scripts | `specboard call <tool> --board <id> --args '<json>'`, `specboard events <board> --wait 20` |
-| **HTTP** | Anything else | `POST http://127.0.0.1:4777/api/tools/<tool>` with `Authorization: Bearer <token>` and the tool arguments as the JSON body. The token is in `~/.specboard/auth.json`. |
+| **HTTP** | Anything else | `POST http://127.0.0.1:4777/api/tools/<tool>` with `Authorization: Bearer <token>` and the tool arguments as the JSON body. The token is in `~/.specboard/auth.json` (mode 0600; send it only after `GET /api/health?nonce=<hex>` returns the matching `proof`, see `docs/security.md`). Send `x-specboard-events: none` if you only read and do not want pending user events attached to the response. |
 
 All three call the same tool definitions (`src/shared/tools.ts`) and return the same JSON.
 

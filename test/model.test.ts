@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { applyOps, newBoard, OpError } from '../src/daemon/model.js';
 import { sectionFrame, visibleIds, resolveRef, edgeId } from '../src/shared/graph.js';
-import type { Board, Op } from '../src/shared/protocol.js';
+import { Id, Op as OpSchema, type Board, type Op } from '../src/shared/protocol.js';
 
 const apply = (b: Board, ops: Op[]) => applyOps(b, ops).board;
 const overlaps = (a: { x: number; y: number; w: number; h: number }, b: { x: number; y: number; w: number; h: number }) =>
@@ -103,6 +103,39 @@ describe('applyOps', () => {
   it('enforces limits', () => {
     const ops: Op[] = Array.from({ length: 201 }, (_, i) => ({ op: 'node', id: `n${i}`, label: 'x' }));
     expect(() => applyOps(newBoard('t'), ops)).toThrow(/too many ops/);
+  });
+});
+
+describe('refinement keeps what exists', () => {
+  it('re-sending a node without `section` keeps its section and position', () => {
+    let b = apply(newBoard('t'), [{ op: 'section', id: 'api', title: 'API' }, { op: 'node', id: 'a', label: 'A', section: 'api' }, { op: 'node', id: 'b', label: 'B', section: 'api' }]);
+    const before = b.nodes.find((n) => n.id === 'a')!;
+    const at = [before.x, before.y];
+    b = apply(b, [{ op: 'node', id: 'a', label: 'A (renamed)' }]);
+    const after = b.nodes.find((n) => n.id === 'a')!;
+    expect(after).toMatchObject({ section: 'api', label: 'A (renamed)' });
+    expect([after.x, after.y]).toEqual(at);
+    expect(b.sections.map((s) => s.id)).not.toContain('_main');
+  });
+
+  it('places a new node near its neighbours even if the user dragged one node far away', () => {
+    let b = apply(newBoard('t'), [{ op: 'node', id: 'a', label: 'A' }, { op: 'node', id: 'b', label: 'B' }, { op: 'node', id: 'c', label: 'C' }, { op: 'edge', from: 'a', to: 'b' }, { op: 'edge', from: 'b', to: 'c' }]);
+    b = apply(b, [{ op: 'update', id: 'a', x: 90000, y: 90000 }]);
+    b = apply(b, [{ op: 'node', id: 'd', label: 'D' }, { op: 'edge', from: 'c', to: 'd' }]);
+    const c = b.nodes.find((n) => n.id === 'c')!, d = b.nodes.find((n) => n.id === 'd')!;
+    expect(Math.abs(d.x! - c.x!)).toBeLessThan(1000);
+  });
+});
+
+describe('input bounds', () => {
+  it('rejects ids that collide with Object.prototype or the `all` reference', () => {
+    for (const id of ['constructor', 'toString', 'valueOf', 'hasOwnProperty', 'all']) expect(Id.safeParse(id).success).toBe(false);
+    for (const id of ['api', 'web-1', 'a.b_c']) expect(Id.safeParse(id).success).toBe(true);
+  });
+  it('rejects absurd coordinates', () => {
+    expect(OpSchema.safeParse({ op: 'node', id: 'a', label: 'A', x: 1e308, y: 0 }).success).toBe(false);
+    expect(OpSchema.safeParse({ op: 'node', id: 'a', label: 'A', x: -2e6, y: 0 }).success).toBe(false);
+    expect(OpSchema.safeParse({ op: 'node', id: 'a', label: 'A', x: 100, y: 200 }).success).toBe(true);
   });
 });
 

@@ -34,7 +34,7 @@ examples/demo.sh              # draws and presents a sample design (starts the d
 node dist/cli/index.js open demo
 ```
 
-Press **Play**. Hold the **mic** button (or type) to interrupt with a question. In another terminal, play the agent:
+Press **Play**. Click the **mic** once (or type) to interrupt with a question: talk, and it sends after a 2-second pause. **Esc** or **Cancel** abandons it. In another terminal, play the agent:
 
 ```bash
 node dist/cli/index.js events demo --wait 25          # receive the question
@@ -84,7 +84,7 @@ Localhost only, a per-install random access token that is never put in a URL (th
 
 Verified by automated tests and a real browser run: drawing and layout, progressive reveal, camera and pointer cues, the question and answer loop, node pinning, a full MCP round trip using the official MCP TypeScript SDK client against the stdio server, auth and origin checks, the STT/TTS proxies against fake upstreams.
 
-**Not verified yet**, because they need a human at a microphone or a real harness: actual audio out and in (headless Chromium has no voices; Web Speech and the recorder path are untested end to end), and Codex / Gemini CLI / OpenClaw configuration (they speak the same MCP protocol, but only the SDK client is exercised; Claude Code is the expected first target and its `claude mcp add` command is the documented one). Known gaps: user annotations on the canvas live in the page (the agent can see them via `board_snapshot`), push-to-talk only (no hands-free barge-in), no realtime live-voice mode (GPT/Gemini/Grok live models) yet, and an agent can only react to a question when it next makes a tool call or waits in `board_events`.
+**Not verified yet**, because they need a human at a microphone or a real harness: real human speech in and out. The mic flow is verified in a real Chromium with a stand-in for Web Speech and with a synthetic tone through the real recorder, pause detector and upload to a fake Whisper server; it has not been tried with a person talking, and the browser's speech voices are untested, and Codex / Gemini CLI / OpenClaw configuration (they speak the same MCP protocol, but only the SDK client is exercised; Claude Code is the expected first target and its `claude mcp add` command is the documented one). Known gaps: user annotations on the canvas live in the page (the agent can see them via `board_snapshot`), no hands-free barge-in while the presenter is speaking (the mic opens only when you click it, and the presenter is silenced meanwhile), no realtime live-voice mode (GPT/Gemini/Grok live models) yet, and an agent can only react to a question when it next makes a tool call or waits in `board_events`.
 
 ## Known limits and next steps
 

@@ -46,8 +46,11 @@ export class Socket {
     };
   }
 
-  send(msg: ClientMsg): void {
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg));
+  /** `false` when the link is down and the message was NOT sent: callers that must not lose it keep it. */
+  send(msg: ClientMsg): boolean {
+    if (this.ws?.readyState !== WebSocket.OPEN) return false;
+    this.ws.send(JSON.stringify(msg));
+    return true;
   }
   close(): void { this.closed = true; this.ws?.close(); }
 }

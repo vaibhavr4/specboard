@@ -6,16 +6,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { rectOf, resolveRefs, unionRect, visibleIds, withNeighbours, type Rect } from '@shared/graph';
 import type { Board, Cue, Playback, ServerMsg } from '@shared/protocol';
 import { Camera, fit, type View } from './camera';
+import { DEFAULTS, Dictation, NoSpeechInputError, type DictState, type Phase } from './dictation';
 import { Overlay, type Mark } from './Overlay';
 import { Player } from './player';
 import { authFetch, Socket, type LinkStatus } from './net';
 import { buildElements, isModelElement } from './render';
-import {
-  SpeechQueue, browserSpeaker, recorderAvailable, serverSpeaker, silentSpeaker, startRecorder, startWebSpeech, webSpeechAvailable,
-  type Listener, type Speaker,
-} from './voice';
+import { SpeechQueue, browserSpeaker, recorderAvailable, serverSpeaker, silentSpeaker, startRecorder, startWebSpeech, webSpeechAvailable, type Speaker } from './voice';
 
 type VoiceMode = 'server' | 'browser' | 'off';
+/** How long a pause ends dictation, and whether it then sends. "review" stops at the pause but leaves the text for you. */
+const PAUSES = { quick: 1200, normal: 2000, patient: 3000, review: 2000 } as const;
+type Pause = keyof typeof PAUSES;
+const pauseLabel: Record<Pause, string> = { quick: 'Send after 1.2 s pause', normal: 'Send after 2 s pause', patient: 'Send after 3 s pause', review: 'Review before sending' };
+const savedPause = (): Pause => { try { const v = localStorage.getItem('sb-pause'); return v && v in PAUSES ? (v as Pause) : 'normal'; } catch { return 'normal'; } };
 const EMPTY: Playback = { stepId: null, status: 'idle' };
 const sameView = (a: View, b: View) => Math.abs(a.scrollX - b.scrollX) < 1 && Math.abs(a.scrollY - b.scrollY) < 1 && Math.abs(a.zoom - b.zoom) < 0.002;
 
@@ -31,21 +34,26 @@ export function App({ boardId }: { boardId: string }) {
   const [view, setView] = useState<View>({ scrollX: 0, scrollY: 0, zoom: 1 });
   const [sentence, setSentence] = useState<{ start: number; end: number } | null>(null);
   const [draft, setDraft] = useState('');
-  const [listening, setListening] = useState(false);
+  const [mic, setMic] = useState<{ state: DictState; phase: Phase }>({ state: 'idle', phase: 'waiting' });
+  const [pause, setPauseState] = useState<Pause>(savedPause);
+  const [review, setReview] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [follow, setFollow] = useState(true);
   const [waitingSince, setWaitingSince] = useState<number | null>(null);
 
   // Latest values for callbacks that outlive a render (player, socket, camera).
-  const live = useRef({ api, board, pb, follow, voiceMode, caps });
-  live.current = { api, board, pb, follow, voiceMode, caps };
+  const live = useRef({ api, board, pb, follow, voiceMode, caps, pause, draft });
+  live.current = { api, board, pb, follow, voiceMode, caps, pause, draft };
   const sock = useRef<Socket | null>(null);
   const selection = useRef<string[]>([]);
   const expectedView = useRef<View | null>(null);
   const prevVisible = useRef<Set<string> | null>(null);
   const markSeq = useRef(0);
   const adhoc = useMemo(() => new SpeechQueue(), []);
-  const listener = useRef<{ l: Listener | null; held: boolean }>({ l: null, held: false });
+  const micBtn = useRef<HTMLButtonElement>(null);
+  const field = useRef<HTMLInputElement>(null);
+  /** Bumped whenever the user takes the floor (asks, presses Stop): an agent "play" that was waiting its turn is dropped. */
+  const userEpoch = useRef(0);
   const server = useMemo(() => serverSpeaker(authFetch), []);
   const currentSpeaker = useCallback((): Speaker => {
     const mode = live.current.voiceMode;
@@ -106,7 +114,7 @@ export function App({ boardId }: { boardId: string }) {
   const handleCue = useCallback((c: Cue) => {
     if (c.cue === 'play') return startPlayback(true);
     if (c.cue === 'pause') return player.pause();
-    if (c.cue === 'goto') return void adhoc.idle().then(() => player.gotoId(c.step)); // let a spoken answer finish first
+    if (c.cue === 'goto') { const e = userEpoch.current; return void adhoc.idle().then(() => { if (e === userEpoch.current) player.gotoId(c.step); }); } // let a spoken answer finish first
     const rect = rectFor(c.target);
     if (!rect) return;
     if (c.cue === 'focus') frame(rect);
@@ -120,7 +128,7 @@ export function App({ boardId }: { boardId: string }) {
   /** Browsers refuse audio before the first click, so a remote "play" cue may need the user to press Play once. */
   const startPlayback = useCallback((fromAgent = false) => {
     if (live.current.voiceMode !== 'off' && !navigator.userActivation?.hasBeenActive) return say('Press Play to start: browsers only allow audio after a click.');
-    if (fromAgent) return void adhoc.idle().then(() => player.play()); // the agent's spoken answer finishes before the script resumes
+    if (fromAgent) { const e = userEpoch.current; return void adhoc.idle().then(() => { if (e === userEpoch.current) player.play(); }); } // the agent's spoken answer finishes (and the mic closes) first
     adhoc.abort(); // the user pressed Play: they have the floor
     player.play();
   }, [player, say, adhoc]);
@@ -217,15 +225,54 @@ export function App({ boardId }: { boardId: string }) {
   }, []);
 
   // ------------------------------------------------------------- user -> agent
-  const ask = useCallback((raw: string, via: 'voice' | 'text') => {
+  /** Sends a question. The composer is cleared only once the message has actually gone out. */
+  const ask = useCallback((raw: string, via: 'voice' | 'text'): boolean => {
     const text = raw.trim();
-    if (!text) return;
+    if (!text) return false;
+    const sent = sock.current?.send({ t: 'event', event: { type: 'question', text, via, ...(live.current.pb.stepId ? { stepId: live.current.pb.stepId } : {}), ...(selection.current.length ? { selection: selection.current } : {}) } });
+    if (!sent) return false; // the caller says why: the composer keeps the text
+    userEpoch.current++;
     adhoc.abort();
     player.pause();
-    sock.current?.send({ t: 'event', event: { type: 'question', text, via, ...(live.current.pb.stepId ? { stepId: live.current.pb.stepId } : {}), ...(selection.current.length ? { selection: selection.current } : {}) } });
     setDraft('');
+    setReview(false);
     setWaitingSince(Date.now());
-  }, [player]);
+    return true;
+  }, [player, adhoc]);
+
+  // The microphone: one click starts, a pause (or a second click) sends. Typed text stays at the front of the message.
+  const dictation = useMemo(() => new Dictation(
+    async (h) => {
+      const l = live.current;
+      if (l.caps.stt && recorderAvailable()) return startRecorder(authFetch, h);
+      if (webSpeechAvailable()) return startWebSpeech(h);
+      throw new NoSpeechInputError();
+    },
+    {
+      draft: (t) => { live.current.draft = t; setDraft(t); setReview(false); }, // the ref moves at once: current() must never lag a render
+      current: () => live.current.draft,
+      review: () => { setReview(true); requestAnimationFrame(() => field.current?.focus()); },
+      state: (state) => {
+        setMic((m) => ({ ...m, state }));
+        if (state === 'starting') { adhoc.abort(); adhoc.hold(); player.pause(); } // silence the presenter: the mic must not hear it
+        if (state === 'idle') adhoc.release();
+      },
+      phase: (phase) => setMic((m) => ({ ...m, phase })),
+      level: (v) => micBtn.current?.style.setProperty('--level', v.toFixed(2)),
+      send: (text) => ask(text, 'voice'),
+      notify: say,
+      autoSend: () => live.current.pause !== 'review',
+    },
+    () => ({ ...DEFAULTS, silenceMs: PAUSES[live.current.pause] }),
+  ), [ask, say, adhoc, player]);
+
+  const setPause = (p: Pause) => { setPauseState(p); try { localStorage.setItem('sb-pause', p); } catch { /* not persisted */ } };
+  useEffect(() => {
+    if (mic.state === 'idle') return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); dictation.cancel(); } };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mic.state, dictation]);
 
   const [, tick] = useState(0);
   useEffect(() => {
@@ -239,33 +286,8 @@ export function App({ boardId }: { boardId: string }) {
     if (last?.role === 'agent') setWaitingSince(null);
   }, [board?.log.at(-1)?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const stop = () => { adhoc.abort(); player.pause(); sock.current?.send({ t: 'event', event: { type: 'stop', ...(pb.stepId ? { stepId: pb.stepId } : {}) } }); };
+  const stop = () => { userEpoch.current++; adhoc.abort(); player.pause(); sock.current?.send({ t: 'event', event: { type: 'stop', ...(pb.stepId ? { stepId: pb.stepId } : {}) } }); };
   const resume = () => { sock.current?.send({ t: 'event', event: { type: 'resume', ...(pb.stepId ? { stepId: pb.stepId } : {}) } }); startPlayback(); };
-
-  async function micDown() {
-    if (listener.current.l || listener.current.held) return;
-    listener.current.held = true;
-    adhoc.abort();
-    player.pause(); // silence the presenter so the mic never hears it
-    try {
-      const l = live.current.caps.stt && recorderAvailable() ? await startRecorder(authFetch) : webSpeechAvailable() ? startWebSpeech(setDraft) : null;
-      if (!l) { listener.current.held = false; return say('No speech input available: configure SPECBOARD_STT_URL or use a browser with Web Speech (Chrome, Edge, Safari).'); }
-      if (!listener.current.held) return l.cancel(); // released before the mic opened
-      listener.current.l = l;
-      setListening(true);
-    } catch (e) { listener.current.held = false; say(e instanceof Error && e.name === 'NotAllowedError' ? 'Microphone permission was denied.' : 'Could not start the microphone.'); }
-  }
-  async function micUp() {
-    listener.current.held = false;
-    const l = listener.current.l;
-    if (!l) return;
-    listener.current.l = null;
-    setListening(false);
-    try {
-      const text = await l.stop();
-      if (text) ask(text, 'voice'); else say("Didn't catch that. Hold the mic button while you speak.");
-    } catch (e) { say(e instanceof Error ? e.message : 'Speech recognition failed.'); }
-  }
 
   // ------------------------------------------------------------------ render
   const script = board?.script ?? [];
@@ -274,6 +296,20 @@ export function App({ boardId }: { boardId: string }) {
   const playing = pb.status === 'playing';
   const waiting = waitingSince !== null;
   const micOk = caps.stt || webSpeechAvailable();
+  const listening = mic.state === 'listening';
+  const busy = mic.state !== 'idle';
+  const serverStt = caps.stt && recorderAvailable();
+  const auto = pause !== 'review';
+  /** One line that always says what the mic is doing and how to get out: the placeholder disappears once the box has text. */
+  const status = mic.state === 'starting' ? 'Allow the microphone… (Esc cancels)'
+    : mic.state === 'transcribing' ? (serverStt ? 'Transcribing… (Esc cancels)' : 'Finishing…')
+    : mic.state === 'sending' ? 'Sending… press Esc to edit instead'
+    : listening ? (mic.phase === 'waiting' ? 'Listening. Speak now. Esc cancels.'
+      : mic.phase === 'speaking' ? 'Hearing you…'
+      : auto ? 'Sending after this pause. Keep talking to continue.' : 'Stopping after this pause. Keep talking to continue.')
+    : review ? 'Press Enter to send, or keep editing.'
+    : null;
+  const placeholder = listening ? 'Listening…' : waiting ? 'Waiting for the agent…' : 'Ask a question or request a change';
   const linkLabel = { open: 'live', connecting: 'connecting', closed: 'reconnecting', unauthorized: 'not authorised' }[link];
 
   return (
@@ -283,7 +319,7 @@ export function App({ boardId }: { boardId: string }) {
         <div className="title" title={board?.title}>{board?.title ?? boardId}</div>
         <div className="steps" role="tablist" aria-label="Steps">
           {script.map((s, i) => (
-            <button key={s.id} className={`chip${i === idx ? ' on' : ''}${i < idx ? ' seen' : ''}`} title={s.say} onClick={() => { adhoc.abort(); player.goto(i, true); }}>{i + 1}</button>
+            <button key={s.id} disabled={busy} className={`chip${i === idx ? ' on' : ''}${i < idx ? ' seen' : ''}`} title={s.say} onClick={() => { adhoc.abort(); player.goto(i, true); }}>{i + 1}</button>
           ))}
         </div>
         <div className="ctrl">
@@ -294,6 +330,13 @@ export function App({ boardId }: { boardId: string }) {
               <option value="off">Captions only</option>
             </select>
           </label>
+          {micOk && (
+            <label className="sel" title="What a pause does when you talk to the board">
+              <select value={pause} aria-label="Dictation pause" onChange={(e) => setPause(e.target.value as Pause)}>
+                {(Object.keys(PAUSES) as Pause[]).map((k) => <option key={k} value={k}>{pauseLabel[k]}</option>)}
+              </select>
+            </label>
+          )}
           <button className={`btn ghost${follow ? ' on' : ''}`} onClick={() => { setFollow(true); fitAll(); }} title="Keep the whole board in view as it is drawn">Follow</button>
         </div>
         <div className={`dot ${link}`} title={link === 'unauthorized' ? 'Open the board with `specboard open` so the page gets its access token.' : undefined}>{linkLabel}</div>
@@ -319,18 +362,26 @@ export function App({ boardId }: { boardId: string }) {
           )}
           {toast && <div className="toast" role="status">{toast}</div>}
 
-          <form className={`chat${listening ? ' live' : ''}`} onSubmit={(e) => { e.preventDefault(); ask(draft, 'text'); }}>
-            <button type="button" className={`icon mic${listening ? ' on' : ''}`} disabled={!micOk} title={micOk ? 'Hold to talk' : 'No speech input available'}
-              onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); void micDown(); }} onPointerUp={() => void micUp()} onPointerCancel={() => void micUp()}>
-              <svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V22h2v-3.1A7 7 0 0 0 19 12h-2Z" /></svg>
+          <form className={`chat${listening ? ' live' : ''}${busy ? ' busy' : ''}`} onSubmit={(e) => { e.preventDefault(); if (!busy && !ask(draft, 'text')) say('Not sent: the board connection is down. Your text is still in the box; try again when the pill says “live”.'); }}>
+            <button ref={micBtn} type="button" className={`icon mic${listening ? ' on' : ''}${listening && mic.phase === 'speaking' ? ' hearing' : ''}`} disabled={!micOk}
+              aria-pressed={listening} aria-disabled={mic.state === 'transcribing' || mic.state === 'sending'} aria-label="Dictate a question"
+              title={!micOk ? 'No speech input available' : listening ? 'Click to stop and send now' : mic.state === 'starting' ? 'Click to cancel' : 'Click once, then talk. It sends when you pause.'}
+              onClick={() => dictation.toggle(live.current.draft)}>
+              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V22h2v-3.1A7 7 0 0 0 19 12h-2Z" /></svg>
             </button>
-            <input value={draft} onChange={(e) => setDraft(e.target.value)} maxLength={2000} aria-label="Ask a question"
-              placeholder={listening ? 'Listening…' : waiting ? 'Waiting for the agent…' : 'Ask a question or request a change'} />
-            <button type="submit" className="btn send" disabled={!draft.trim()}>Ask</button>
-            {playing
-              ? <button type="button" className="btn stop" onClick={stop}>Stop</button>
-              : <button type="button" className="btn play" disabled={!script.length} onClick={resume}>{pb.status === 'done' || pb.status === 'idle' ? 'Play' : 'Resume'}</button>}
+            <input ref={field} value={draft} maxLength={2000} aria-label="Ask a question" placeholder={placeholder}
+              onChange={(e) => { live.current.draft = e.target.value; setDraft(e.target.value); setReview(false); if (dictation.state !== 'idle') dictation.interrupt(); }}
+              onKeyDown={(e) => { if (e.key === 'Enter' && dictation.state === 'listening') { e.preventDefault(); dictation.toggle(live.current.draft); } }} />
+            <button type="submit" className="btn send" disabled={!draft.trim() || busy}>Ask</button>
+            {busy
+              ? <button type="button" className="btn cancel" onClick={() => dictation.cancel()} title="Esc">{mic.state === 'sending' ? 'Edit' : 'Cancel'}</button>
+              : playing
+                ? <button type="button" className="btn stop" onClick={stop}>Stop</button>
+                : <button type="button" className="btn play" disabled={!script.length} onClick={resume}>{pb.status === 'done' || pb.status === 'idle' ? 'Play' : 'Resume'}</button>}
+            {listening && mic.phase === 'pausing' && <span className="countdown" aria-hidden="true" style={{ animationDuration: `${Math.max(100, PAUSES[pause] - DEFAULTS.quietAfterMs)}ms` }} />}
           </form>
+          {status && <div className="hint status">{status}</div>}
+          <div className="sr-only" role="status" aria-live="polite">{status ?? ''}</div>
           {waitingSince !== null && Date.now() - waitingSince > 15_000 && <div className="hint">Question sent. The agent picks it up the next time it checks the board.</div>}
         </section>
 

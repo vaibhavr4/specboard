@@ -1,20 +1,28 @@
 // Speech output (TTS) and input (STT) adapters. Browser-native by default; server proxies when configured.
+import type { EngineHandlers, Listener } from './dictation';
+import { Vad, rms } from './vad';
+
 export interface Speaker {
   speak(text: string, onSentence: (start: number, end: number) => void, signal: AbortSignal): Promise<void>;
 }
-export interface Listener { stop(): Promise<string>; cancel(): void }
 
 /** Speech for ad-hoc agent replies: runs in order, so an answer is never cut off by the next thing. */
 export class SpeechQueue {
   private chain: Promise<void> = Promise.resolve();
   private ac = new AbortController();
+  private gate: Promise<void> = Promise.resolve();
+  private open: (() => void) | undefined;
   say(run: (signal: AbortSignal) => Promise<void>): void {
     const { signal } = this.ac;
-    this.chain = this.chain.then(() => (signal.aborted ? undefined : run(signal))).catch(() => {});
+    this.chain = this.chain.then(() => this.gate).then(() => (signal.aborted ? undefined : run(signal))).catch(() => {});
   }
   /** The user took the floor: stop what is playing and drop what is queued. */
   abort(): void { this.ac.abort(); this.ac = new AbortController(); }
-  idle(): Promise<void> { return this.chain; }
+  /** While the microphone is open nothing new is spoken (it would be heard and transcribed). `release` lets it through. */
+  hold(): void { if (!this.open) this.gate = new Promise<void>((r) => (this.open = r)); }
+  release(): void { this.open?.(); this.open = undefined; }
+  /** Resolves when everything queued has been spoken and the microphone is not held. */
+  idle(): Promise<void> { return this.chain.then(() => this.gate); }
 }
 export type AuthFetch = (path: string, init?: RequestInit) => Promise<Response>;
 
@@ -104,53 +112,80 @@ export function serverSpeaker(authFetch: AuthFetch): Speaker {
 // ----------------------------------------------------------------- listening
 type SR = { lang: string; interimResults: boolean; continuous: boolean; start(): void; stop(): void; abort(): void; onresult: ((e: any) => void) | null; onend: (() => void) | null; onerror: ((e: any) => void) | null };
 const speechCtor = (): (new () => SR) | undefined => (window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition;
+const audioCtor = (): (new () => AudioContext) | undefined => window.AudioContext ?? (window as any).webkitAudioContext;
 export const webSpeechAvailable = () => !!speechCtor();
-export const recorderAvailable = () => typeof navigator.mediaDevices?.getUserMedia === 'function' && typeof MediaRecorder !== 'undefined';
+/** Recording for server speech-to-text needs the microphone, MediaRecorder, and Web Audio (to hear when you pause). */
+export const recorderAvailable = () => typeof navigator.mediaDevices?.getUserMedia === 'function' && typeof MediaRecorder !== 'undefined' && !!audioCtor();
 
-export function startWebSpeech(onInterim: (text: string) => void): Listener {
+/** Browser speech recognition. It streams text as you talk, so the caller sees the words and the pauses live. */
+export function startWebSpeech(h: EngineHandlers): Listener {
   const rec = new (speechCtor()!)();
   rec.lang = navigator.language || 'en-US';
   rec.interimResults = true;
   rec.continuous = true;
-  let finalText = '', interim = '';
+  let finalText = '', interim = '', error: string | undefined, over = false;
   let ended: () => void;
   const done = new Promise<void>((r) => (ended = r));
+  const text = () => `${finalText}${interim}`.trim();
   rec.onresult = (e: any) => {
     interim = '';
     for (let i = e.resultIndex; i < e.results.length; i++) {
       const r = e.results[i];
       if (r.isFinal) finalText += `${r[0].transcript} `; else interim += r[0].transcript;
     }
-    onInterim(`${finalText}${interim}`.trim());
+    h.onText(text());
   };
-  rec.onend = () => ended();
-  rec.onerror = () => ended();
+  const stopped = () => { if (over) return; over = true; ended(); h.onEnd(error); };
+  rec.onerror = (e: any) => { error = e?.error ?? 'unknown'; };
+  rec.onend = stopped;
   rec.start();
   return {
-    stop: async () => { rec.stop(); await Promise.race([done, new Promise((r) => setTimeout(r, 1500))]); return `${finalText}${interim}`.trim(); },
-    cancel: () => { rec.onend = null; rec.abort(); },
+    live: true,
+    finish: async () => { rec.stop(); await Promise.race([done, new Promise((r) => setTimeout(r, 1500))]); return text(); }, // the signal only matters for uploads
+    cancel: () => { over = true; rec.onend = null; rec.onerror = null; rec.onresult = null; try { rec.abort(); } catch { /* already stopped */ } },
   };
 }
 
-export async function startRecorder(authFetch: AuthFetch): Promise<Listener> {
+/** Records the microphone for the server's speech-to-text, watching the level so a pause can be detected. */
+export async function startRecorder(authFetch: AuthFetch, h: EngineHandlers): Promise<Listener> {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
   const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find((m) => MediaRecorder.isTypeSupported(m)) ?? '';
-  const release = () => stream.getTracks().forEach((t) => t.stop());
+  let meter: ReturnType<typeof setInterval> | undefined;
+  let ctx: AudioContext | undefined;
+  const release = () => { clearInterval(meter); void ctx?.close().catch(() => {}); stream.getTracks().forEach((t) => t.stop()); };
   let rec: MediaRecorder;
-  try { rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined); } catch (e) { release(); throw e; }
+  try {
+    rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+    ctx = new (audioCtor()!)();
+    void ctx.resume();
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 1024;
+    ctx.createMediaStreamSource(stream).connect(analyser);
+    const buf = new Float32Array(analyser.fftSize);
+    const vad = new Vad();
+    meter = setInterval(() => {
+      analyser.getFloatTimeDomainData(buf);
+      const level = rms(buf);
+      h.onLevel?.(Math.min(1, level * 6));
+      if (vad.push(level, performance.now())) h.onActivity();
+    }, 50);
+    rec.start();
+  } catch (e) { release(); throw e; }
   const chunks: Blob[] = [];
   rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
   const stopped = new Promise<void>((r) => (rec.onstop = () => r()));
-  try { rec.start(); } catch (e) { release(); throw e; }
+  rec.onerror = () => { release(); h.onEnd('audio-capture'); };
   return {
-    stop: async () => {
-      rec.stop(); await stopped; release();
+    finish: async (signal) => {
+      clearInterval(meter); // no more level readings, but keep recording until the recorder has flushed
+      if (rec.state !== 'inactive') rec.stop();
+      await stopped; release();
       const blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' });
       if (blob.size < 1000) return '';
-      const r = await authFetch('/api/stt', { method: 'POST', headers: { 'content-type': blob.type }, body: blob });
+      const r = await authFetch('/api/stt', { method: 'POST', headers: { 'content-type': blob.type }, body: blob, signal });
       if (!r.ok) throw new Error(((await r.json().catch(() => ({}))) as { error?: string }).error ?? `speech-to-text failed (HTTP ${r.status})`);
       return ((await r.json()) as { text: string }).text.trim();
     },
-    cancel: () => { rec.onstop = null; try { rec.stop(); } catch { /* already stopped */ } release(); },
+    cancel: () => { rec.onstop = null; rec.onerror = null; try { rec.stop(); } catch { /* already stopped */ } release(); },
   };
 }

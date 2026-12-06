@@ -4,7 +4,18 @@
 
 The page uses the browser's built-in speech synthesis for the narration and the Web Speech API for the mic. Quality and availability depend on the browser (Chrome, Edge and Safari work best; Firefox lacks speech recognition). Browsers only allow audio after a click, so the first Play must be pressed by the user.
 
-The mic is **push-to-talk**: hold the button while speaking, release to send. Pressing it also pauses the presenter first, so the microphone never hears the speaker.
+## Talking to the board
+
+**Click the mic once and talk.** It sends after you pause (2 seconds by default); you never hold anything down. Clicking it again, or pressing Enter, sends right away. **Esc** or the **Cancel** button abandons the dictation and puts back exactly what you had typed.
+
+- **Your typed text is never lost.** Dictation is appended after whatever is in the box and the combined message is sent. If you type while it is listening it stops, leaves your text alone and does not send. A message that could not be delivered (the page shows "reconnecting") stays in the box.
+- **Pause length** is a setting in the header: 1.2 s, 2 s (default), 3 s, or **Review before sending**, where a pause ends dictation, puts the cursor in the box, and you press Enter.
+- **Silence is never sent.** If nothing is heard for 8 seconds it stops and says so. A recording with no detected speech is not uploaded at all, because speech models invent words such as "Thank you." from silence. A recording is capped at 60 seconds.
+- **With server speech-to-text** you cannot see the words while you talk, so the transcript appears in the box for a moment before it is sent. **Edit** (or Esc) in that moment stops the send and leaves the text for you to fix.
+- **The presenter is silenced** when the mic opens and stays quiet until it closes: agent replies and agent "play" commands wait, so the microphone never hears the speaker. If you ask or press Stop meanwhile, a waiting "play" is dropped.
+- Pause detection: with Web Speech the text itself is the signal (each update restarts the pause). With server speech-to-text the page measures the microphone level against the room's background noise, so a pause is real silence.
+
+Tested with fakes and a synthetic tone, not yet with a person at a microphone: see the README.
 
 ## Better, local or private voice
 
@@ -23,5 +34,7 @@ Limits: audio uploads up to 10 MB, TTS text up to 2000 characters, upstream call
 
 ## Not built yet
 
-- Realtime "live" voice models (GPT-Live, Gemini Live, Grok) as a full-duplex conversation. They would plug in as another speaker/listener behind the same event protocol; v0 uses push-to-talk to sidestep echo and barge-in until that is verified with real devices.
-- Hands-free voice activity detection.
+- Realtime "live" voice models (GPT-Live, Gemini Live, Grok) as a full-duplex conversation. They would plug in as another speaker/listener behind the same event protocol; the mic is click-to-talk with the presenter silenced meanwhile, to sidestep echo until that is verified with real devices.
+- Hands-free barge-in: interrupting the presenter by just speaking, without clicking the mic. Echo from the speakers makes this unreliable without headphones.
+- An auto-growing composer: a very long dictation scrolls inside the single-line box.
+- Resuming the presentation automatically when you cancel a dictation.

@@ -1,0 +1,14 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "specboard",
+  "version": "0.1.1",
+  "description": "A live whiteboard your agent draws on and narrates while you watch, interrupt and ask questions. Optional natural local voice with Kokoro.",
+  "author": {
+    "name": "Vaibhav Rangarajan",
+    "url": "https://github.com/vaibhavr4"
+  },
+  "homepage": "https://github.com/vaibhavr4/specboard",
+  "repository": "https://github.com/vaibhavr4/specboard",
+  "license": "MIT",
+  "keywords": ["whiteboard", "spec", "presentation", "voice", "excalidraw", "mcp"]
+}

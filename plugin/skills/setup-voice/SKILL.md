@@ -21,7 +21,7 @@ Do not hold up a presentation for the answer: if the user wants to start right a
 
 ## 2. Install
 
-Run, from the Bash tool, **with a timeout of 600000 ms** (or with `run_in_background`), because the first run takes several minutes and a default 2-minute timeout stops it before it turns the voice on:
+Run it in a shell **with a timeout of at least 10 minutes** (600000 ms), or in the background, because the first run takes several minutes and a short default timeout stops it before it turns the voice on:
 
 ```bash
 specboard voice kokoro setup --yes
@@ -35,6 +35,10 @@ Tell the user it is installing and will take a few minutes. It installs Kokoro-F
 **GitHub stars:** at the end it credits Kokoro and Kokoro-FastAPI. It can star both repos with the user's `gh` login, but only with `--star` (you have no terminal, so it will not ask). Stars are public: ask the user, and pass `--star` only if they say yes.
 
 Afterwards tell the user to reload the board page and choose **Server voice** in the voice menu. The **speed** menu next to it (0.75x to 2x) makes Kokoro itself speak faster, so the voice stays natural.
+
+## Where the `specboard` command lives
+
+In Claude Code, `specboard` is on the shell's PATH while the plugin is enabled. In other harnesses (Codex, Kiro, Copilot CLI and others that install specboard as an Agent Plugin) it usually is not. There, run `node <plugin folder>/launcher.mjs` with the same arguments, for example `node <plugin folder>/launcher.mjs voice kokoro setup --yes`. The plugin folder is the one that holds `launcher.mjs`, two levels above this skill file.
 
 ## Other commands
 

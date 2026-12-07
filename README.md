@@ -50,6 +50,21 @@ node dist/cli/index.js call board_draw --board demo --args '{"ops":[{"op":"node"
 
 One step on Claude Code 2.1.275 or later (older versions: `/plugin marketplace add vaibhavr4/specboard`, then `/plugin install specboard@specboard`). You get the eight board tools, a `specboard` command Claude can run, and two skills: `present-spec` and `setup-voice` (ask for a more natural voice and it sets up Kokoro). On first use the plugin downloads the built app from this repo's GitHub release (about 20 MB, once per version) and refuses it unless its sha256 matches the one pinned in the plugin. Needs Node 20+. Works in Claude Code; claude.ai does not accept plugins that add commands to PATH.
 
+## Install in Codex, Kiro and other agents
+
+The `plugin` folder is also an [Agent Plugins](https://agent-plugins.org) 1.0 package (`plugin/plugin.json` and `plugin/mcp.json`), so clients that support that open format install the same board tools and skills.
+
+- **Codex:** `codex plugin marketplace add vaibhavr4/specboard` adds this repo's marketplace (`.agents/plugins/marketplace.json`); then install **specboard** from the plugin browser.
+- **Kiro:** Powers panel, **Add Custom Power**, **Import power from a repository URL**, and enter `https://github.com/vaibhavr4/specboard/tree/main/plugin`.
+- **Other Agent Plugins clients** (VS Code, Copilot CLI and others): install from the `plugin` folder of this repo the way that client installs plugins.
+
+Two differences from Claude Code:
+
+- **No prefetch hook.** Agent Plugins 1.0 has no hooks, so the app (about 20 MB) downloads when the MCP server first starts. If your client gives up on that first start, restart it once the download is done, or fetch it ahead with `node plugin/launcher.mjs --prefetch`.
+- **No `specboard` command on PATH.** The skills tell the agent to run `node <plugin folder>/launcher.mjs` instead.
+
+These installs follow each client's published docs and have not been tested end to end yet.
+
 ## Connect your agent
 
 specboard runs one local daemon (127.0.0.1 only). The MCP server and CLI are thin clients that start it on demand, so every harness sees the same board.

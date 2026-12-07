@@ -5,7 +5,7 @@ description: Present a design, spec, architecture or plan on a live whiteboard t
 
 # Present on specboard
 
-Use the specboard MCP tools (`board_open`, `board_draw`, `board_present`, `board_say`, `board_cue`, `board_get`, `board_events`, `board_snapshot`). Their server instructions hold the full guide; `specboard guide` prints it too.
+Use the specboard MCP tools (`board_open`, `board_draw`, `board_present`, `board_say`, `board_cue`, `board_get`, `board_events`, `board_snapshot`). Their server instructions hold the full guide; `specboard guide` prints it too (outside Claude Code, see "Where the `specboard` command lives" in the `setup-voice` skill).
 
 ## The flow
 
@@ -13,10 +13,25 @@ Use the specboard MCP tools (`board_open`, `board_draw`, `board_present`, `board
 2. Draw the high level first: one section with the main parts and how they connect. Then one section per low-level topic. Name nodes and edges; never give coordinates, the board lays them out.
 3. Draw one section per `board_draw` call where you can. It keeps each call small, and the board shows it as it arrives.
 4. Check the drawing with `board_snapshot` before you present (see "Layout that reads well").
-5. `board_present` a script: one step per idea, each with a short spoken line, what to reveal (`show`) and cues (`pulse`, `point` at a phrase, `focus`).
+5. `board_present` a script: one step per idea, each with a short spoken line, what to reveal (`show`) and cues (`pulse`, `point` at a phrase, `focus`). Open each section with an example, as "Lead with examples" says.
 6. Listen with `board_events`; questions and suggestions also arrive attached to any tool result as `user_events`. Handle them as "When the user gives feedback" says.
 
 The user picks the narration speed (0.75x to 2x) in the page's header; you do not need to shorten lines for it.
+
+## Lead with examples
+
+People understand a concrete case faster than an abstract rule. So for each section, and for each answer to a question, give the example first and the rule after it.
+
+1. **Open with one concrete example**, with realistic names and numbers: "Say Priya uploads a 2 GB video at 9 AM." Not "A user uploads a file."
+2. **Walk that example through the diagram.** As the example reaches each part, `pulse` that node or edge and say what happens to it there: "The upload service splits it into 8 MB chunks and puts each one on the queue."
+3. **Then state the general rule** in one sentence: "So any file over 100 MB is chunked before it reaches storage."
+4. **Use a second example only when it changes the design**, such as a failure or an edge case: "If Priya's connection drops at 80%, only the missing chunks are sent again." Skip examples that only repeat the first one.
+
+Keep the same example running through a section, so the user follows one story instead of meeting a new one at every step. On the board, the example can appear as an edge label ("2 GB video") or as a small `note` node when it helps. Keep node labels as names, as "Layout that reads well" says, and say the rest aloud.
+
+For a question, answer the same way: a short example first, then the one-sentence answer. "What happens if two people edit at once?" gets "Say Ana and Ben both rename the same card. Ben's save arrives second, so the board keeps his name and shows Ana a notice. In short, the last save wins and nobody's change is lost silently."
+
+The overview section is the exception: it can open with the big picture in one sentence, then follow one example end to end across all the parts.
 
 ## Layout that reads well
 

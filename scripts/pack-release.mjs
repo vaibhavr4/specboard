@@ -14,6 +14,8 @@ const out = resolve(process.argv[2] ?? join(root, 'release'));
 const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 const plugin = JSON.parse(readFileSync(join(root, 'plugin/.claude-plugin/plugin.json'), 'utf8'));
 if (plugin.version !== version) throw new Error(`plugin.json version ${plugin.version} != package.json ${version}`);
+const portable = JSON.parse(readFileSync(join(root, 'plugin/plugin.json'), 'utf8'));
+if (portable.version !== version) throw new Error(`plugin/plugin.json version ${portable.version} != package.json ${version}`);
 for (const p of ['dist/cli/index.js', 'dist/daemon/main.js', 'dist/mcp/server.js', 'web/dist/index.html']) if (!existsSync(join(root, p))) throw new Error(`${p} missing: run npm run build`);
 
 const stage = mkdtempSync(join(tmpdir(), 'specboard-pack-'));

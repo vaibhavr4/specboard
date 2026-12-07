@@ -117,6 +117,29 @@ describe('Player', () => {
     expect(ticked).toBe(true);
   });
 
+  it('yield goes quiet at once without reporting, and Play picks the same step up again', async () => {
+    const r = rig(steps, { speakMs: 30 });
+    r.p.play();
+    await sleep(15); // part-way through step a
+    const reported = r.reports.length;
+    r.p.yield();
+    expect(r.p.status).toBe('paused');
+    await sleep(80);
+    expect(r.reports.length).toBe(reported); // another page took over: the shared state is theirs, not ours
+    expect(r.log.filter((l) => l.startsWith('enter'))).toEqual(['enter:0']); // nothing advanced after the yield
+    r.p.play();
+    await sleep(200);
+    expect(r.log.filter((l) => l.startsWith('enter'))).toEqual(['enter:0', 'enter:0', 'enter:1', 'enter:2']); // restarted step a, then went on
+    expect(r.p.status).toBe('done');
+  });
+
+  it('yield does nothing when not playing', () => {
+    const r = rig(steps);
+    r.p.yield();
+    expect(r.p.status).toBe('idle');
+    expect(r.reports).toHaveLength(0);
+  });
+
   it('a failing speaker leaves the player paused and reports it, never stuck on "playing"', async () => {
     const reports: Playback[] = [];
     const p = new Player({ steps: () => steps, gap: 1, speak: async () => { throw new Error('boom'); }, enter: () => {}, cue: () => {}, report: (pb) => reports.push(pb) });

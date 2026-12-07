@@ -54,6 +54,8 @@ export function App({ boardId }: { boardId: string }) {
   const field = useRef<HTMLInputElement>(null);
   /** Bumped whenever the user takes the floor (asks, presses Stop): an agent "play" that was waiting its turn is dropped. */
   const userEpoch = useRef(0);
+  /** The newest hush this page has heard; sent with every playback report so the server can tell stale ones apart. */
+  const hushSeen = useRef(0);
   const server = useMemo(() => serverSpeaker(authFetch), []);
   const currentSpeaker = useCallback((): Speaker => {
     const mode = live.current.voiceMode;
@@ -108,7 +110,7 @@ export function App({ boardId }: { boardId: string }) {
       else if (step.show?.length) frame(rectFor(step.show, false, true)); // the reveal plus what it connects to
     },
     cue: (c) => handleCue(c),
-    report: (p, entry) => { setPb(p); sock.current?.send({ t: 'playback', playback: p, ...(entry ? { entry } : {}) }); },
+    report: (p, entry) => { setPb(p); sock.current?.send({ t: 'playback', playback: p, seen: hushSeen.current, ...(entry ? { entry } : {}) }); },
   }), []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleCue = useCallback((c: Cue) => {
@@ -146,7 +148,7 @@ export function App({ boardId }: { boardId: string }) {
             setPb(p);
             const at = p.stepId ? m.board.script.findIndex((s) => s.id === p.stepId) : -1;
             setStepIndex(p.status === 'idle' || at < 0 ? null : at);
-            if (m.playback.status === 'playing') sock.current?.send({ t: 'playback', playback: p }); // ...and the server is told
+            if (m.playback.status === 'playing') sock.current?.send({ t: 'playback', playback: p, seen: hushSeen.current }); // ...and the server is told
           }
           break;
         }
@@ -156,13 +158,26 @@ export function App({ boardId }: { boardId: string }) {
           adhoc.say((signal) => currentSpeaker().speak(m.text, () => {}, signal)); // queued: replies never cut each other off
           break;
         case 'snapshot': void sendSnapshot(m.reqId); break;
+        case 'hush': { // another page took over presenting this board: go quiet, and do not tell the agent
+          hushSeen.current = m.epoch;
+          userEpoch.current++; // an agent "play" that was waiting its turn must not start here now
+          adhoc.abort();
+          if (player.status === 'playing') {
+            player.yield();
+            setPb(player.playback());
+            say('Another tab took over this board, so this one stopped talking. Press Play to take it back.');
+          }
+          break;
+        }
         case 'error': say(m.message); break;
       }
     };
-    const s = new Socket(boardId, onMsg, setLink);
+    const tellVisible = () => { sock.current?.send({ t: 'visible', visible: document.visibilityState === 'visible' }); };
+    const s = new Socket(boardId, onMsg, (st) => { setLink(st); if (st === 'open') tellVisible(); }); // also after every reconnect
     sock.current = s;
     s.connect();
-    return () => { s.close(); sock.current = null; };
+    document.addEventListener('visibilitychange', tellVisible);
+    return () => { document.removeEventListener('visibilitychange', tellVisible); s.close(); sock.current = null; };
   }, [boardId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {

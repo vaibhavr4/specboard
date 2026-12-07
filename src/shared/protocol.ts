@@ -131,6 +131,8 @@ export type ServerMsg =
   | { t: 'cues'; cues: Cue[] }
   | { t: 'say'; text: string; id: number }
   | { t: 'snapshot'; reqId: string }
+  /** Another page took over presenting this board: stop talking now, without telling the agent. Pages echo `epoch` back as `seen`. */
+  | { t: 'hush'; epoch: number }
   | { t: 'error'; message: string };
 export const ClientMsgSchema = z.discriminatedUnion('t', [
   z.object({
@@ -144,8 +146,12 @@ export const ClientMsgSchema = z.discriminatedUnion('t', [
   z.object({
     t: z.literal('playback'),
     playback: z.object({ stepId: z.string().max(64).nullable(), status: z.enum(['idle', 'playing', 'paused', 'done']) }),
+    /** The newest `hush` epoch this page has received. A report that predates the page's own hush is stale and ignored. */
+    seen: z.number().int().min(0).optional(),
     entry: z.object({ stepId: z.string().max(64), text: z.string().max(LIMITS.maxText) }).optional(),
   }),
+  /** Whether the page is on screen. Among pages the user has not acted in, a visible one presents rather than a background tab. */
+  z.object({ t: z.literal('visible'), visible: z.boolean() }),
   z.object({ t: z.literal('moved'), moves: z.array(z.object({ id: z.string().max(130), x: Coord, y: Coord })).max(LIMITS.maxNodes) }),
 ]);
 export type ClientMsg = z.infer<typeof ClientMsgSchema>;

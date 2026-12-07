@@ -56,6 +56,14 @@ export class Player {
     this.deps.report(this.playback());
   }
 
+  /** Go quiet without telling anyone: another page took over presenting. Play picks this step up again. */
+  yield(): void {
+    if (this.status !== 'playing') return;
+    this.cancel();
+    this.midStep = true;
+    this.status = 'paused';
+  }
+
   goto(index: number, autoplay = true): void {
     const n = this.deps.steps().length;
     if (index < 0 || index >= n) return;

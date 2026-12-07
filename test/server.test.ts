@@ -36,6 +36,7 @@ const connect = (board = 'main', opts: { token?: string | null; origin?: string 
     ws.once('error', reject);
   });
 const until = async (cond: () => boolean, ms = 2000) => { const t0 = Date.now(); while (!cond()) { if (Date.now() - t0 > ms) throw new Error('timeout'); await new Promise((r) => setTimeout(r, 10)); } };
+const untilAsync = async (cond: () => Promise<boolean>, ms = 2000) => { const t0 = Date.now(); while (!(await cond())) { if (Date.now() - t0 > ms) throw new Error('timeout'); await new Promise((r) => setTimeout(r, 10)); } };
 const rawGet = (path: string, headers: Record<string, string>) => new Promise<number>((resolve, reject) => {
   const req = httpRequest({ host: '127.0.0.1', port, path, headers }, (res) => { res.resume(); resolve(res.statusCode ?? 0); });
   req.on('error', reject); req.end();
@@ -197,6 +198,155 @@ describe('user -> agent feedback loop', () => {
     expect(seen.hook.find((h) => h.board === 'wh')).toMatchObject({ source: 'specboard', board: 'wh', event: { type: 'question', text: 'ping' } });
     expect(seen.hookAuth).toBe('Bearer hook-secret');
     ws.close();
+  });
+});
+
+describe('one page presents each board', () => {
+  const send = (ws: WebSocket, m: object) => ws.send(JSON.stringify(m));
+  /** What a page reports, echoing the newest hush it has heard (a page that has not been hushed has heard none). */
+  const epochOf = (msgs: any[]) => msgs.filter((m) => m.t === 'hush').at(-1)?.epoch ?? 0;
+  const report = (status: string, stepId = 's1', seen = 0) => ({ t: 'playback', playback: { stepId, status }, seen });
+  const playing = (stepId = 's1', seen = 0) => report('playing', stepId, seen);
+  const settle = () => new Promise((r) => setTimeout(r, 80));
+  const count = (msgs: any[], t: string) => msgs.filter((m) => m.t === t).length;
+  const playback = async (board: string) => (await tool('board_get', { board })).body.playback;
+
+  it('hushes the other pages when the user starts presenting in one, and only then', async () => {
+    const a = await connect('one'), b = await connect('one'), other = await connect('elsewhere');
+    send(a.ws, playing());
+    await until(() => count(b.msgs, 'hush') === 1);
+    expect(count(a.msgs, 'hush')).toBe(0);
+    send(b.ws, playing('s1', epochOf(b.msgs)));
+    await until(() => count(a.msgs, 'hush') === 1);
+    send(b.ws, playing('s2', epochOf(b.msgs))); // already presenting: later steps hush nobody
+    await settle();
+    expect(count(a.msgs, 'hush')).toBe(1);
+    expect(count(other.msgs, 'hush')).toBe(0); // another board is untouched
+    [a, b, other].forEach((c) => c.ws.close());
+  });
+
+  it('sends the agent\'s spoken replies and audible cues only to the presenting page', async () => {
+    const a = await connect('two'), b = await connect('two');
+    send(a.ws, playing());
+    await until(() => count(b.msgs, 'hush') === 1);
+    const said = await tool('board_say', { board: 'two', text: 'Hi' });
+    const cued = await tool('board_cue', { board: 'two', cues: [{ cue: 'pulse', target: 'all' }, { cue: 'play' }] });
+    await tool('board_present', { board: 'two', steps: [{ id: 'x', say: 'hello' }], autoplay: true });
+    await until(() => count(a.msgs, 'say') === 1 && count(a.msgs, 'cues') === 2);
+    await settle();
+    expect(said.body).toMatchObject({ spoken: true, viewers: 2 });
+    expect(cued.body).toMatchObject({ sent: true, viewers: 2 });
+    expect(count(b.msgs, 'say')).toBe(0);
+    expect(b.msgs.filter((m) => m.t === 'cues').map((m) => m.cues)).toEqual([[{ cue: 'pulse', target: 'all' }]]); // visual only
+    expect(a.msgs.filter((m) => m.t === 'cues').map((m) => m.cues.length)).toEqual([2, 1]); // everything, plus the autoplay
+    expect(b.msgs.some((m) => m.t === 'state' && m.board.log.some((l: any) => l.text === 'Hi'))).toBe(true); // the transcript still reaches it
+    a.ws.close(); b.ws.close();
+  });
+
+  it('does not let a page that is not presenting rewrite the shared playback or transcript', async () => {
+    const a = await connect('three'), b = await connect('three');
+    send(a.ws, playing('s1'));
+    await until(() => count(b.msgs, 'hush') === 1);
+    send(b.ws, { ...report('paused', 'zzz', epochOf(b.msgs)), entry: { stepId: 'zzz', text: 'ghost' } });
+    await settle();
+    expect(await playback('three')).toEqual({ stepId: 's1', status: 'playing' });
+    expect((await tool('board_get', { board: 'three', full: true })).body.board.log).toHaveLength(0);
+    a.ws.close(); b.ws.close();
+  });
+
+  it('ignores a report sent before the page heard it was hushed, so a race cannot silence both pages', async () => {
+    const a = await connect('race'), b = await connect('race');
+    send(a.ws, playing('s1'));
+    await until(() => count(b.msgs, 'hush') === 1);
+    send(b.ws, playing('s2', epochOf(b.msgs))); // the user presses Play in B: A is hushed
+    await until(() => count(a.msgs, 'hush') === 1);
+    const hushedB = count(b.msgs, 'hush');
+    send(a.ws, playing('s1', 0)); // A's next-step report, already in flight when the hush went out
+    await settle();
+    expect(count(b.msgs, 'hush')).toBe(hushedB); // B keeps the floor
+    expect(await playback('race')).toEqual({ stepId: 's2', status: 'playing' });
+    send(a.ws, playing('s1', epochOf(a.msgs))); // but when the user presses Play in A afterwards, it does take over
+    await until(() => count(b.msgs, 'hush') === hushedB + 1);
+    a.ws.close(); b.ws.close();
+  });
+
+  it('keeps the floor with the page the user used when another page connects later', async () => {
+    const a = await connect('late');
+    send(a.ws, playing('s1')); // the user presses Play in the only page
+    await untilAsync(async () => (await playback('late')).status === 'playing');
+    const b = await connect('late'); // a second tab opens
+    await tool('board_say', { board: 'late', text: 'for A' });
+    await until(() => count(a.msgs, 'say') === 1);
+    expect(count(b.msgs, 'say')).toBe(0);
+    a.ws.close(); b.ws.close();
+  });
+
+  it('records that the talk stopped when a question in another page silences the presenter', async () => {
+    const a = await connect('ask'), b = await connect('ask');
+    send(a.ws, playing('s3'));
+    await untilAsync(async () => (await playback('ask')).status === 'playing');
+    send(b.ws, { t: 'event', event: { type: 'question', text: 'wait, why?', via: 'text' } }); // the user asks in the other tab
+    await until(() => count(a.msgs, 'hush') === 1);
+    await untilAsync(async () => (await playback('ask')).status === 'paused'); // nothing is talking, so the agent must not see "playing"
+    expect((await playback('ask')).stepId).toBe('s3');
+    a.ws.close(); b.ws.close();
+  });
+
+  it('gives the agent\'s audio to a page on screen rather than a newer background tab, until the user acts', async () => {
+    const a = await connect('shown'), b = await connect('shown');
+    send(b.ws, { t: 'visible', visible: false }); // b opened in the background
+    await settle();
+    await tool('board_say', { board: 'shown', text: 'to the visible one' });
+    await until(() => count(a.msgs, 'say') === 1);
+    expect(count(b.msgs, 'say')).toBe(0);
+    send(b.ws, { t: 'event', event: { type: 'question', text: 'now me', via: 'text' } }); // acting in a page beats being on screen
+    await until(() => count(a.msgs, 'hush') === 1);
+    await tool('board_say', { board: 'shown', text: 'to the one used' });
+    await until(() => count(b.msgs, 'say') === 1);
+    a.ws.close(); b.ws.close();
+  });
+
+  it('lets a page that is not presenting move the shared position while nothing is playing', async () => {
+    const a = await connect('idle'), b = await connect('idle');
+    await settle();
+    send(a.ws, report('paused', 's3')); // A connected first, so B is the default presenter and A is not
+    await untilAsync(async () => (await playback('idle')).stepId === 's3');
+    a.ws.close(); b.ws.close();
+  });
+
+  it('lets Stop in any page silence the presenter and marks playback paused', async () => {
+    const a = await connect('four'), b = await connect('four');
+    send(a.ws, playing());
+    await until(() => count(b.msgs, 'hush') === 1);
+    send(b.ws, { t: 'event', event: { type: 'stop' } });
+    await until(() => count(a.msgs, 'hush') === 1);
+    expect((await playback('four')).status).toBe('paused');
+    a.ws.close(); b.ws.close();
+  });
+
+  it('moves to another page when the presenter leaves, and does not leave playback stuck on playing', async () => {
+    const a = await connect('five'), b = await connect('five');
+    send(a.ws, playing());
+    await until(() => count(b.msgs, 'hush') === 1);
+    a.ws.close();
+    await settle();
+    expect((await playback('five')).status).toBe('paused');
+    await tool('board_say', { board: 'five', text: 'still there?' });
+    await until(() => count(b.msgs, 'say') === 1);
+    b.ws.close();
+  });
+
+  it('defaults to the newest page until the user acts in an older one', async () => {
+    const a = await connect('six'), b = await connect('six');
+    await tool('board_say', { board: 'six', text: 'first' });
+    await until(() => count(b.msgs, 'say') === 1);
+    expect(count(a.msgs, 'say')).toBe(0);
+    send(a.ws, { t: 'event', event: { type: 'question', text: 'me?', via: 'text' } });
+    await until(() => count(b.msgs, 'hush') === 1);
+    await tool('board_say', { board: 'six', text: 'second' });
+    await until(() => count(a.msgs, 'say') === 1);
+    expect(count(b.msgs, 'say')).toBe(1);
+    a.ws.close(); b.ws.close();
   });
 });
 

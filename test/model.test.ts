@@ -165,3 +165,77 @@ describe('graph helpers', () => {
     expect(visibleIds(withScript, 1).has('a:b')).toBe(true);
   });
 });
+
+describe('several sections in one call', () => {
+  const chain = (i: number): Op[] => [
+    { op: 'section', id: `s${i}`, title: `Section ${i}` },
+    ...[0, 1, 2].map((j): Op => ({ op: 'node', id: `s${i}n${j}`, section: `s${i}`, label: `Step ${j} of section ${i}, with a longer label` })),
+    { op: 'edge', from: `s${i}n0`, to: `s${i}n1` },
+    { op: 'edge', from: `s${i}n1`, to: `s${i}n2` },
+  ];
+  const six = [0, 1, 2, 3, 4, 5].flatMap(chain);
+  const nodePos = (b: Board) => b.nodes.map((n) => [n.id, n.x, n.y]);
+  const secPos = (b: Board) => b.sections.map((s) => [s.id, s.x, s.y]);
+  const oneAtATime = () => { let b = newBoard('t'); for (let i = 0; i < 6; i++) b = apply(b, chain(i)); return b; };
+
+  it('lays out exactly like the same sections sent one call at a time', () => {
+    const once = apply(newBoard('t'), six);
+    const step = oneAtATime();
+    expect(nodePos(once)).toEqual(nodePos(step));
+    expect(secPos(once)).toEqual(secPos(step));
+  });
+
+  it('keeps every chain level and every section frame clear of the others', () => {
+    const b = apply(newBoard('t'), six);
+    for (let i = 0; i < 6; i++) {
+      const ys = new Set(b.nodes.filter((n) => n.section === `s${i}`).map((n) => n.y));
+      expect(ys.size).toBe(1); // a straight chain, not a staircase
+    }
+    const frames = b.sections.map((s) => sectionFrame(b, s));
+    for (let i = 0; i < frames.length; i++) for (let j = i + 1; j < frames.length; j++) expect(overlaps(frames[i]!, frames[j]!)).toBe(false);
+  });
+
+  it('anchors new sections after an existing one that is edited in the same call', () => {
+    const base = apply(newBoard('t'), chain(0));
+    const edited = apply(base, [
+      { op: 'node', id: 's0n3', section: 's0', label: 'A fourth step that widens the first section' },
+      { op: 'edge', from: 's0n2', to: 's0n3' },
+      ...chain(1), ...chain(2),
+    ]);
+    const frames = edited.sections.map((s) => sectionFrame(edited, s));
+    for (let i = 0; i < frames.length; i++) for (let j = i + 1; j < frames.length; j++) expect(overlaps(frames[i]!, frames[j]!)).toBe(false);
+    expect(new Set(edited.nodes.filter((n) => n.section === 's2').map((n) => n.y)).size).toBe(1);
+  });
+
+  it('leaves nodes pinned with explicit coordinates where they were put', () => {
+    const b = apply(newBoard('t'), [
+      ...chain(0),
+      { op: 'section', id: 'pinned', title: 'Pinned' },
+      { op: 'node', id: 'p1', section: 'pinned', label: 'Pinned here', x: 5000, y: 4000 },
+      ...chain(1),
+    ]);
+    const p = b.nodes.find((n) => n.id === 'p1')!;
+    expect([p.x, p.y]).toEqual([5000, 4000]);
+    const frames = b.sections.map((s) => sectionFrame(b, s));
+    for (let i = 0; i < frames.length; i++) for (let j = i + 1; j < frames.length; j++) expect(overlaps(frames[i]!, frames[j]!)).toBe(false);
+  });
+
+  it('re-creating a section under the same id in one call leaves it beside its own nodes', () => {
+    const b = apply(newBoard('t'), [...chain(0), { op: 'section', id: 'a', title: 'First' }, { op: 'remove', id: 'a' }, { op: 'section', id: 'a', title: 'Second' }, { op: 'node', id: 'an', section: 'a', label: 'Only node' }, ...chain(1)]);
+    const a = b.sections.find((x) => x.id === 'a')!;
+    const n = b.nodes.find((x) => x.id === 'an')!;
+    expect(a.x).toBeLessThanOrEqual(n.x!); // the stored anchor stays at its own nodes: it is not re-anchored beside itself
+    expect(a.y).toBeLessThanOrEqual(n.y!);
+    const same = apply(apply(newBoard('t'), chain(0)), [{ op: 'section', id: 'a', title: 'Second' }, { op: 'node', id: 'an', section: 'a', label: 'Only node' }]);
+    expect([a.x, a.y]).toEqual([same.sections.find((x) => x.id === 'a')!.x, same.sections.find((x) => x.id === 'a')!.y]); // as if it had simply been created once
+    const frames = b.sections.map((s) => sectionFrame(b, s));
+    for (let i = 0; i < frames.length; i++) for (let j = i + 1; j < frames.length; j++) expect(overlaps(frames[i]!, frames[j]!)).toBe(false);
+  });
+
+  it('copes with a section that is created and removed again in the same call', () => {
+    const b = apply(newBoard('t'), [...chain(0), { op: 'section', id: 'gone', title: 'Gone' }, { op: 'remove', id: 'gone' }, ...chain(1)]);
+    expect(b.sections.map((s) => s.id)).toEqual(['s0', 's1']);
+    const frames = b.sections.map((s) => sectionFrame(b, s));
+    expect(overlaps(frames[0]!, frames[1]!)).toBe(false);
+  });
+});

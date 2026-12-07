@@ -2,18 +2,28 @@
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
-import { ClientMsgSchema, Id, type Board, type ClientMsg, type Playback, type ServerMsg, type UserEvent } from '../shared/protocol.js';
+import { ClientMsgSchema, Id, type Board, type ClientMsg, type Cue, type Playback, type ServerMsg, type UserEvent } from '../shared/protocol.js';
 import type { BoardStore } from './store.js';
 
 const MAX_CLIENTS = 64;
 const MAX_CLIENTS_PER_BOARD = 16;
 
-interface Client { ws: WebSocket; board: string; tokens: number; refilled: number }
+/** `rank` grows when the user acts in a page (see `claim`); `order` is when it connected. */
+interface Client { ws: WebSocket; board: string; tokens: number; refilled: number; order: number; rank: number; hushed: number; visible: boolean }
+
+/** Who presents: the page the user acted in last; failing that one that is on screen (a background tab may not be allowed to speak); failing that the newest. */
+const outranks = (a: Client, b: Client): boolean =>
+  a.rank !== b.rank ? a.rank > b.rank : a.visible !== b.visible ? a.visible : a.order > b.order;
+
+/** Cues that make a page produce sound or move the script: only the page that is presenting may run them. */
+const audible = (c: Cue): boolean => c.cue === 'play' || c.cue === 'goto';
 
 export class Hub {
   private wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
   private clients = new Set<Client>();
   private snapshots = new Map<string, (png: Buffer) => void>();
+  private seq = 0;
+  private closing = false;
 
   constructor(private store: BoardStore, private onUserEvent: (board: string, ev: UserEvent) => void) {
     store.on('change', (id: string, board: Board, playback: Playback, reset: boolean) => this.broadcast(id, { t: 'state', board, playback, reset }));
@@ -27,10 +37,10 @@ export class Hub {
   }
 
   private attach(ws: WebSocket, board: string): void {
-    const client: Client = { ws, board, tokens: 60, refilled: Date.now() };
+    const client: Client = { ws, board, tokens: 60, refilled: Date.now(), order: ++this.seq, rank: 0, hushed: 0, visible: true };
     this.clients.add(client);
-    ws.on('close', () => this.clients.delete(client));
-    ws.on('error', () => this.clients.delete(client));
+    ws.on('close', () => this.detach(client));
+    ws.on('error', () => this.detach(client));
     ws.on('message', (data, isBinary) => {
       if (isBinary || !this.allow(client)) return;
       let msg: ClientMsg;
@@ -38,6 +48,13 @@ export class Hub {
       this.handle(client, msg);
     });
     this.send(client, { t: 'state', board: this.store.open(board), playback: this.store.playback(board), reset: true });
+  }
+
+  private detach(c: Client): void {
+    const wasPresenting = this.speaker(c.board, true) === c; // its socket is already closing, so look at it too
+    this.clients.delete(c);
+    // "playing" means someone is talking: when the presenting page goes away nobody is, so do not leave it stuck on playing.
+    if (wasPresenting && !this.closing) { const pb = this.store.playback(c.board); if (pb.status === 'playing') this.store.setPlayback(c.board, { ...pb, status: 'paused' }); }
   }
 
   /** Token bucket: 60 burst, 30 msgs/second sustained. */
@@ -54,9 +71,16 @@ export class Hub {
     const id = c.board;
     if (msg.t === 'event') {
       const ev = msg.event;
+      const took = this.claim(c); // asking, stopping or resuming means the user is working in this page
+      // The page that was talking was hushed silently, so nobody reports that it stopped: record it here. (A resume
+      // starts playing right after and reports that itself.)
+      if (ev.type === 'stop' || took) { const pb = this.store.playback(id); if (pb.status === 'playing') this.store.setPlayback(id, { ...pb, status: 'paused' }); }
       if (ev.type === 'question') this.store.addLog(id, 'user', ev.text, { via: ev.via, stepId: ev.stepId });
       this.onUserEvent(id, ev);
     } else if (msg.t === 'playback') {
+      if ((msg.seen ?? 0) < c.hushed) return; // sent before this page heard it had been hushed: stale, and must not take the floor back
+      if (msg.playback.status === 'playing') this.claim(c); // starting to present takes the floor
+      else if (this.speaker(id) !== c && this.store.playback(id).status === 'playing') return; // a page that is not presenting must not rewrite what the presenter is doing
       const prev = this.store.playback(id);
       this.store.setPlayback(id, msg.playback);
       const e = msg.entry;
@@ -65,10 +89,61 @@ export class Hub {
         if (!(last && last.stepId === e.stepId && last.text === e.text)) this.store.addLog(id, 'agent', e.text, { stepId: e.stepId });
       }
       if (msg.playback.status === 'done' && prev.status !== 'done') this.onUserEvent(id, { type: 'done' });
+    } else if (msg.t === 'visible') {
+      c.visible = msg.visible;
     } else if (msg.t === 'moved') {
       const moved = this.store.moveNodes(id, msg.moves);
       if (moved.length) this.onUserEvent(id, { type: 'edited', ids: moved, summary: `user moved ${moved.length} node(s): ${moved.slice(0, 5).join(', ')}` });
     }
+  }
+
+  /**
+   * One page presents each board: audio from several pages at once is noise, and Stop in one page could not stop another.
+   * It is the page the user last acted in (pressed Play, asked, stopped); until they act, the newest one that is on screen.
+   */
+  speaker(board: string, includeClosing = false): Client | undefined {
+    let best: Client | undefined;
+    for (const c of this.clients) {
+      if (c.board !== board || (!includeClosing && c.ws.readyState !== WebSocket.OPEN)) continue;
+      if (!best || outranks(c, best)) best = c;
+    }
+    return best;
+  }
+
+  /** The user acted in this page: it presents from now on, and every other page on the board goes quiet. */
+  private claim(c: Client): boolean {
+    const changed = this.speaker(c.board) !== c;
+    c.rank = ++this.seq; // always: a page the user has used must outrank one that merely connected later
+    if (!changed) return false;
+    for (const o of this.clients) {
+      if (o === c || o.board !== c.board) continue;
+      o.hushed = ++this.seq;
+      this.send(o, { t: 'hush', epoch: o.hushed });
+    }
+    return true;
+  }
+
+  /** Send to the presenting page only (the agent's spoken replies must not play in every open tab). Returns pages reached. */
+  narrate(board: string, msg: ServerMsg): number {
+    const c = this.speaker(board);
+    if (!c) return 0;
+    this.send(c, msg);
+    return 1;
+  }
+
+  /** Visual cues reach every page; cues that play audio or move the script reach only the presenting page. */
+  sendCues(board: string, cues: Cue[]): number {
+    const lead = this.speaker(board);
+    const visual = cues.filter((c) => !audible(c));
+    let n = 0;
+    for (const c of this.clients) {
+      if (c.board !== board || c.ws.readyState !== WebSocket.OPEN) continue;
+      const mine = c === lead ? cues : visual;
+      if (!mine.length) continue;
+      this.send(c, { t: 'cues', cues: mine });
+      n++;
+    }
+    return n;
   }
 
   private send(c: Client, msg: ServerMsg): void {
@@ -106,6 +181,7 @@ export class Hub {
   }
 
   close(): void {
+    this.closing = true; // shutting down is not "the presenter left": leave the stored state alone
     for (const c of this.clients) c.ws.close();
     this.wss.close();
   }

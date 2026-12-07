@@ -46,11 +46,15 @@ export function applyOps(input: Board, ops: Op[]): ApplyResult {
     return createSection(MAIN_SECTION, '');
   };
 
+  // Sections created by this call, in order. Their anchors are chosen after the ones before them have been laid out
+  // (below): a frame only has its real size once its nodes are placed, so anchoring at creation time would stack every
+  // new section on the one before it and the collision check would push their nodes down in a staircase.
+  const createdOrder: string[] = [];
   const createSection = (id: string, title: string): SectionModel => {
     if (board.sections.length >= LIMITS.maxSections) throw new OpError(`too many sections (max ${LIMITS.maxSections})`);
-    const { x, y } = nextSectionAnchor(board);
-    const s: SectionModel = { id, title, x, y };
+    const s: SectionModel = { id, title, x: 0, y: 0 };
     board.sections.push(s);
+    createdOrder.push(id);
     return s;
   };
 
@@ -181,7 +185,21 @@ export function applyOps(input: Board, ops: Op[]): ApplyResult {
     }
   }
 
-  for (const id of touchedSections) if (sectionOf(id)) layoutSection(board, id);
+  // Sections that already existed keep their anchors. New ones are anchored one at a time, right of everything already
+  // placed, so one call that creates many sections lays out exactly like the same sections sent one call at a time.
+  const created = new Set(createdOrder);
+  for (const id of touchedSections) if (!created.has(id) && sectionOf(id)) layoutSection(board, id);
+  const unplaced = new Set(createdOrder);
+  const done = new Set<string>();
+  for (const id of createdOrder) {
+    const sec = sectionOf(id);
+    if (!sec || done.has(id)) continue; // removed again later in the same call, or created twice under one id (the last one stands)
+    done.add(id);
+    const { x, y } = nextSectionAnchor(board, unplaced);
+    sec.x = x; sec.y = y;
+    unplaced.delete(id);
+    layoutSection(board, id);
+  }
   resolveSectionOverlaps(board);
   // Drop script references to elements that no longer exist.
   for (const r of removed) {
@@ -202,10 +220,14 @@ function isDescendant(board: Board, candidate: string, ancestor: string): boolea
   return false;
 }
 
-/** Anchor for a new section: right of everything so far, top-aligned; wraps to a new row when too wide. */
-function nextSectionAnchor(board: Board): { x: number; y: number } {
-  if (!board.sections.length) return { x: 0, y: 0 };
-  const frames = board.sections.map((s) => sectionFrame(board, s));
+/**
+ * Anchor for a new section: right of everything so far, top-aligned; wraps to a new row when too wide.
+ * `skip` holds sections that are not placed yet (created by the same call), which must not count as "so far".
+ */
+function nextSectionAnchor(board: Board, skip: ReadonlySet<string> = new Set()): { x: number; y: number } {
+  const placed = board.sections.filter((s) => !skip.has(s.id));
+  if (!placed.length) return { x: 0, y: 0 };
+  const frames = placed.map((s) => sectionFrame(board, s));
   const right = Math.max(...frames.map((f) => f.x + f.w));
   const bottom = Math.max(...frames.map((f) => f.y + f.h));
   const top = Math.min(...frames.map((f) => f.y));

@@ -66,7 +66,7 @@ async function run(ctx: Ctx, name: ToolName, board: string, a: Record<string, an
       if (mode === 'replace_from' && !a.from) throw new ToolError("mode 'replace_from' needs 'from' (a step id)");
       const r = store.setScript(board, a.steps, mode, a.from);
       const viewers = hub.viewers(board);
-      if (a.autoplay) hub.broadcast(board, { t: 'cues', cues: [{ cue: 'play' }] });
+      if (a.autoplay) hub.sendCues(board, [{ cue: 'play' }]);
       return {
         steps: r.steps, warnings: r.warnings, viewers,
         ...(viewers === 0 ? { hint: 'No browser is viewing the board; the script will play when the page opens.' } : {}),
@@ -74,8 +74,8 @@ async function run(ctx: Ctx, name: ToolName, board: string, a: Record<string, an
     }
     case 'board_say': {
       const entry = store.addLog(board, 'agent', a.text);
-      const viewers = hub.broadcast(board, { t: 'say', text: a.text, id: entry.id });
-      return { spoken: viewers > 0, viewers };
+      const spoken = hub.narrate(board, { t: 'say', text: a.text, id: entry.id });
+      return { spoken: spoken > 0, viewers: hub.viewers(board) };
     }
     case 'board_cue': {
       const b = store.open(board);
@@ -83,8 +83,8 @@ async function run(ctx: Ctx, name: ToolName, board: string, a: Record<string, an
       for (const c of a.cues as Cue[]) {
         if ('target' in c) for (const t of [c.target].flat()) if (t !== 'all' && !resolveRefs(b, t).size) warnings.push(`'${t}' matches nothing on the board`);
       }
-      const viewers = hub.broadcast(board, { t: 'cues', cues: a.cues });
-      return { sent: viewers > 0, viewers, warnings };
+      const sent = hub.sendCues(board, a.cues as Cue[]);
+      return { sent: sent > 0, viewers: hub.viewers(board), warnings };
     }
     case 'board_get': {
       const b = store.open(board);

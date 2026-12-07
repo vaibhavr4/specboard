@@ -17,7 +17,31 @@ The page uses the browser's built-in speech synthesis for the narration and the 
 
 Tested with fakes and a synthetic tone, not yet with a person at a microphone: see the README.
 
-## Better, local or private voice
+## A natural voice on your own machine: Kokoro, in one command
+
+```bash
+specboard voice kokoro setup        # from a clone without `npm link`: node dist/cli/index.js voice kokoro setup
+```
+
+Then reload the board page and choose **Server voice** in the voice menu. Setup:
+
+1. Checks for `git` and [`uv`](https://docs.astral.sh/uv/) and says what to install if either is missing. On macOS it offers to install `espeak-ng` with Homebrew (`--yes` skips the question).
+2. Fetches [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI) into `~/.specboard/kokoro`, **pinned to the revision specboard was tested with**, so an upstream change cannot alter what you install. That revision downloads the [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) weights from a pinned Hugging Face commit and checks them against a hardcoded sha256 before using them. (In November 2026 researchers briefly took over the model's Hugging Face account to show that unpinned downloads could be swapped; Kokoro-FastAPI's pin and hash check would have refused the swap.)
+3. Creates its own Python 3.12 environment (its pinned packages may not install on the newest Python) and starts it **bound to 127.0.0.1 only**. Its start script would otherwise listen on every network interface, with no password.
+4. Waits until it answers, speaks one test sentence through it, and writes `~/.specboard/voice.json` (mode 0600; a URL, a model and a voice, never a key). The daemon reads this when no `SPECBOARD_TTS_*` variable is set, and setup restarts a running daemon on the same port so it takes effect. Open pages reconnect by themselves.
+5. Credits the projects and, in a terminal, asks whether to star them on GitHub with your `gh` login. It never stars without a yes: without a terminal it only prints the links, `--star` answers yes in advance and `--no-star` skips the question.
+
+The first start downloads its packages and the model, which takes several minutes; later starts take seconds. Options: `--port` (default 8880), `--voice` (default `af_bella`; Kokoro lists its voices at `http://127.0.0.1:8880/v1/audio/voices`, and `a+b` blends two), `--dir` to use a Kokoro-FastAPI checkout you already have.
+
+```bash
+specboard voice kokoro status       # is it running, and what voice.json says
+specboard voice kokoro stop         # stops a Kokoro that specboard started (never one started some other way)
+specboard voice kokoro start        # start it again, e.g. after a reboot
+```
+
+If Kokoro is not running, the page falls back to timed captions; nothing breaks. Tested end to end on macOS on Apple Silicon. The Linux path (`start-cpu.sh`) is written but untested; on Windows run Kokoro-FastAPI with Docker and point the daemon at it as below.
+
+## Any other voice server
 
 Point the daemon at any server that implements the OpenAI audio API. The settings are environment variables on the daemon process (see `.env.example`); they are never exposed to the page.
 

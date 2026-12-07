@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { dataDir, port } from './config.js';
 import { cleanSecret, loadToken } from './security.js';
 import { startDaemon } from './server.js';
-import { voiceFromEnv } from './voice.js';
+import { loadVoice } from './voice.js';
 
 const dir = dataDir();
 const here = dirname(fileURLToPath(import.meta.url));
@@ -19,7 +19,7 @@ const daemon = await startDaemon({
   dataDir: dir,
   port: port(),
   token: loadToken(dir),
-  voice: voiceFromEnv(process.env),
+  voice: loadVoice(process.env, dir),
   webRoot: process.env.SPECBOARD_WEB_ROOT ?? resolve(here, '../../web/dist'),
   webhook: webhookUrl ? { url: webhookUrl, token: webhookToken } : undefined,
   devOrigin: process.env.SPECBOARD_DEV_ORIGIN,

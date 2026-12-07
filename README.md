@@ -74,7 +74,13 @@ User actions (questions, Stop/Resume, dragging a node, finishing the script) bec
 
 ## Voice
 
-Out of the box the page uses the browser's speech recognition and speech synthesis (best in Chrome, Edge and Safari). For private, local or higher-quality voice, point the daemon at any OpenAI-compatible STT/TTS server. Keys and URLs live only in the daemon's environment and are never sent to the browser. See [docs/voice.md](docs/voice.md).
+Out of the box the page uses the browser's speech recognition and speech synthesis (best in Chrome, Edge and Safari). For a natural voice that runs on your own machine, one command installs [Kokoro](https://github.com/hexgrad/kokoro) through [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI), starts it and turns it on:
+
+```bash
+node dist/cli/index.js voice kokoro setup        # then reload the board and pick "Server voice"
+```
+
+Tested on macOS (Apple Silicon); the Linux path is written but untested, and Windows is not supported by the command. Or point the daemon at any OpenAI-compatible STT/TTS server. Keys live only in the daemon's environment and nothing about the voice servers is sent to the browser. See [docs/voice.md](docs/voice.md).
 
 ## Security
 
@@ -102,6 +108,14 @@ src/mcp      MCP stdio server       src/cli   command line
 web/         React + Excalidraw page (renderer, player, voice, camera, overlay)
 test/        vitest suites          docs/     guides and research
 ```
+
+## Credits
+
+specboard stands on other people's work:
+
+- **Voice:** [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) by hexgrad (Apache-2.0 weights; inference library [hexgrad/kokoro](https://github.com/hexgrad/kokoro)), served by [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI) by remsky (Apache-2.0). Neither is bundled: `specboard voice kokoro setup` fetches them from their own sources, and offers to star both on GitHub (only if you say yes).
+- **Board:** [Excalidraw](https://github.com/excalidraw/excalidraw) for the hand-drawn canvas, [dagre](https://github.com/dagrejs/dagre) for layout.
+- **Plumbing:** the [Model Context Protocol SDK](https://github.com/modelcontextprotocol/typescript-sdk), [ws](https://github.com/websockets/ws), [zod](https://github.com/colinhacks/zod), React and Vite.
 
 ## License
 

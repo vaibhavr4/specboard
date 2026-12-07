@@ -4,6 +4,7 @@ import { readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { callRemote, ensureDaemon, knownPort, launchUrl, verifiedHealth } from '../client/api.js';
+import { KOKORO, KokoroError, realDeps, savedKokoro, setupKokoro, startKokoro, statusKokoro, stopKokoro } from './kokoro.js';
 import { dataDir } from '../daemon/config.js';
 import { loadToken } from '../daemon/security.js';
 import { GUIDE, TOOLS } from '../shared/tools.js';
@@ -17,6 +18,9 @@ const HELP = `specboard - live whiteboard + voice presenter for AI agents
   specboard events [board] [--wait 20]    wait for the user's next question/event
   specboard snapshot [board] --out f.png  save a PNG of the board
   specboard export [board] --out f.json   save the full board model (a "living spec" file you can commit)
+  specboard voice kokoro setup            a natural local voice (Kokoro): installs it, starts it and turns it on.
+                                          Options: --port 8880, --voice af_bella, --dir <existing checkout>, --yes, --star | --no-star
+  specboard voice kokoro start|stop|status
   specboard mcp                           run the MCP stdio server
   specboard guide                         print the agent usage guide
 `;
@@ -30,6 +34,7 @@ async function main(): Promise<void> {
     case 'events': return events(rest);
     case 'snapshot': return snapshot(rest);
     case 'export': return exportBoard(rest);
+    case 'voice': return voice(rest);
     case 'mcp': { const { runMcp } = await import('../mcp/server.js'); return runMcp(); }
     case 'guide': console.log(GUIDE); return;
     default: console.log(HELP); if (cmd && cmd !== 'help' && cmd !== '--help') process.exitCode = 1;
@@ -55,6 +60,55 @@ async function daemon(argv: string[]): Promise<void> {
     const h = await verifiedHealth(`http://127.0.0.1:${knownPort(dataDir())}`, loadToken(dataDir()));
     console.log(h ? `running (pid ${h.pid}, v${h.version})` : 'not running');
   } else { console.log(HELP); process.exitCode = 1; }
+}
+
+/** Restart a running daemon on the port it already uses, so it picks up new settings. Open pages reconnect on their own. */
+async function restartDaemon(): Promise<boolean> {
+  const dir = dataDir();
+  const f = join(dir, 'daemon.json');
+  if (!existsSync(f)) return false;
+  let info: { pid: number; port: number };
+  try { info = JSON.parse(readFileSync(f, 'utf8')); } catch { return false; }
+  const base = `http://127.0.0.1:${info.port}`;
+  const h = await verifiedHealth(base, loadToken(dir));
+  if (!h || h.pid !== info.pid) return false; // never signal a recycled pid
+  process.kill(h.pid, 'SIGTERM');
+  for (let i = 0; i < 50 && (await verifiedHealth(base, loadToken(dir))); i++) await new Promise((r) => setTimeout(r, 100));
+  if (await verifiedHealth(base, loadToken(dir))) { console.log('The specboard daemon did not stop in time; restart it yourself to use the new voice: specboard daemon stop'); return false; }
+  process.env.SPECBOARD_PORT ??= String(info.port); // stopping removed daemon.json: without this it would come back on the default port
+  await ensureDaemon();
+  return true;
+}
+
+async function voice(argv: string[]): Promise<void> {
+  const [engine, sub, ...more] = argv;
+  if (engine !== 'kokoro' || !['setup', 'start', 'stop', 'status'].includes(sub ?? '')) { console.log(HELP); process.exitCode = 1; return; }
+  const { values } = parseArgs({
+    args: more,
+    options: { dir: { type: 'string' }, port: { type: 'string' }, voice: { type: 'string' }, ref: { type: 'string' }, repo: { type: 'string' }, timeout: { type: 'string' }, yes: { type: 'boolean' }, star: { type: 'boolean' }, 'no-star': { type: 'boolean' } },
+  });
+  const home = dataDir();
+  const saved = savedKokoro(home);
+  const port = values.port === undefined ? saved.port : Number(values.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new KokoroError(`invalid --port '${values.port}'`);
+  if (values.voice !== undefined && !/^[a-z0-9_+.-]{1,100}$/i.test(values.voice)) throw new KokoroError(`invalid --voice '${values.voice}'`);
+  const timeoutMs = (Number(values.timeout) || 900) * 1000;
+  const d = realDeps();
+  if (sub === 'setup') {
+    const changed = await setupKokoro(d, {
+      home, dir: values.dir, repo: values.repo ?? KOKORO.repo, ref: values.ref ?? KOKORO.ref, port, voice: values.voice ?? KOKORO.voice,
+      yes: !!values.yes, timeoutMs, star: values.star, noStar: values['no-star'],
+    });
+    if (changed && (await restartDaemon())) console.log('Restarted the specboard daemon so it uses the new voice.');
+    console.log('\nDone. Reload the board page and choose "Server voice" in the voice menu.');
+  } else if (sub === 'start') {
+    const how = await startKokoro(d, { home, dir: values.dir ?? saved.dir, port, timeoutMs });
+    console.log(how === 'already-running' ? `Kokoro is already running on 127.0.0.1:${port}.` : `Kokoro is ready on 127.0.0.1:${port}.`);
+  } else if (sub === 'stop') {
+    console.log(await stopKokoro(d, home));
+  } else {
+    console.log(await statusKokoro(d, home, port));
+  }
 }
 
 async function open(argv: string[]): Promise<void> {

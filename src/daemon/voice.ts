@@ -1,5 +1,9 @@
 // Speech-to-text and text-to-speech proxies to OpenAI-compatible endpoints.
-// Upstream URLs and keys come ONLY from the daemon's environment: the browser never supplies or sees them.
+// Upstream URLs and keys are never supplied by the browser. Keys come only from the daemon's environment; the URL, model
+// and voice of the text-to-speech server may also come from voice.json in the data directory (written by `specboard voice kokoro setup`).
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { z } from 'zod';
 import { LIMITS } from '../shared/protocol.js';
 import { cleanSecret } from './security.js';
 
@@ -30,6 +34,29 @@ export function voiceFromEnv(env: NodeJS.ProcessEnv): VoiceConfig {
     stt: stt ? { url: stt, key: cleanSecret('SPECBOARD_STT_KEY', env.SPECBOARD_STT_KEY), model: env.SPECBOARD_STT_MODEL ?? 'whisper-1', language: env.SPECBOARD_STT_LANGUAGE } : undefined,
     tts: tts ? { url: tts, key: cleanSecret('SPECBOARD_TTS_KEY', env.SPECBOARD_TTS_KEY), model: env.SPECBOARD_TTS_MODEL ?? 'tts-1', voice: env.SPECBOARD_TTS_VOICE ?? 'alloy' } : undefined,
   };
+}
+
+const VoiceFile = z.object({ tts: z.object({ url: z.string().max(2048), model: z.string().min(1).max(100), voice: z.string().min(1).max(100) }).optional() });
+
+/**
+ * Environment first, then voice.json. A broken voice.json is reported and ignored: speech is optional and must never
+ * stop the daemon from starting. The file holds no key, so it is safe to leave readable only by you (mode 0600) and never to commit.
+ */
+export function loadVoice(env: NodeJS.ProcessEnv, dir: string): VoiceConfig {
+  const fromEnv = voiceFromEnv(env);
+  if (fromEnv.tts) return fromEnv;
+  let raw: string;
+  try { raw = readFileSync(join(dir, 'voice.json'), 'utf8'); } catch { return fromEnv; } // no file: nothing configured
+  try {
+    const f = VoiceFile.parse(JSON.parse(raw));
+    if (!f.tts) return fromEnv;
+    const url = checkedUrl('voice.json tts.url', f.tts.url);
+    // No key: a key from the environment is only ever sent to a URL from the environment, never to one a file names.
+    return { ...fromEnv, tts: url ? { url, model: f.tts.model, voice: f.tts.voice } : undefined };
+  } catch (e) {
+    console.error(`[specboard] ignoring voice.json: ${e instanceof z.ZodError ? 'unexpected contents' : (e as Error).message}`);
+    return fromEnv;
+  }
 }
 
 const EXT: Record<string, string> = { 'audio/webm': 'webm', 'audio/ogg': 'ogg', 'audio/mp4': 'mp4', 'audio/mpeg': 'mp3', 'audio/wav': 'wav', 'audio/x-wav': 'wav' };

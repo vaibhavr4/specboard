@@ -1,0 +1,16 @@
+{
+  "description": "Fetch the specboard app ahead of the MCP server's first start",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/launcher.mjs\" --prefetch",
+            "timeout": 300
+          }
+        ]
+      }
+    ]
+  }
+}

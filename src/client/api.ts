@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, existsSync } from 'node:fs';
 import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { dataDir, port as defaultPort } from '../daemon/config.js';
+import { VERSION, dataDir, port as defaultPort } from '../daemon/config.js';
 import { healthProof, loadToken, tokenOk } from '../daemon/security.js';
 
 export interface Remote { base: string; port: number; token: string }
@@ -40,7 +40,14 @@ export async function ensureDaemon(): Promise<Remote> {
   const token = loadToken(dir);
   let port = knownPort(dir);
   let base = `http://127.0.0.1:${port}`;
-  if (await verifiedHealth(base, token)) return (cached = { base, port, token });
+  const running = await verifiedHealth(base, token);
+  if (running && running.version === VERSION) return (cached = { base, port, token });
+  if (running) { // an older (or newer) specboard's daemon, e.g. left running across a plugin upgrade: replace it on the same port
+    try { process.kill(running.pid, 'SIGTERM'); } catch { /* already gone */ }
+    for (let i = 0; i < 50 && (await verifiedHealth(base, token)); i++) await new Promise((r) => setTimeout(r, 100));
+    if (await verifiedHealth(base, token)) throw new Error(`a specboard ${running.version} daemon is running and did not stop; stop it with: specboard daemon stop`);
+    process.env.SPECBOARD_PORT ??= String(port);
+  }
 
   const here = dirname(fileURLToPath(import.meta.url));
   const main = join(here, '..', 'daemon', `main${extname(fileURLToPath(import.meta.url))}`);

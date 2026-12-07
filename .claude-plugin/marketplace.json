@@ -1,0 +1,15 @@
+{
+  "name": "specboard",
+  "owner": {
+    "name": "Vaibhav Rangarajan",
+    "url": "https://github.com/vaibhavr4"
+  },
+  "description": "specboard: a live whiteboard Claude draws on and narrates while you watch and interrupt.",
+  "plugins": [
+    {
+      "name": "specboard",
+      "source": "./plugin",
+      "description": "A live whiteboard your agent draws on and narrates while you watch, interrupt and ask questions."
+    }
+  ]
+}

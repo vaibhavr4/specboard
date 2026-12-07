@@ -17,3 +17,4 @@ daemon.log
 boards/
 *.corrupt-*
 .playwright-mcp/
+release/

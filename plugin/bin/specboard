@@ -1,0 +1,3 @@
+#!/bin/sh
+# The specboard CLI, on the Bash tool's PATH while the plugin is enabled.
+exec node "$(dirname "$0")/../launcher.mjs" "$@"

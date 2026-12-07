@@ -1,7 +1,7 @@
 // Speech-to-text and text-to-speech proxies to OpenAI-compatible endpoints.
 // Upstream URLs and keys are never supplied by the browser. Keys come only from the daemon's environment; the URL, model
 // and voice of the text-to-speech server may also come from voice.json in the data directory (written by `specboard voice kokoro setup`).
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { LIMITS } from '../shared/protocol.js';
@@ -59,6 +59,32 @@ export function loadVoice(env: NodeJS.ProcessEnv, dir: string): VoiceConfig {
   }
 }
 
+/**
+ * What board_open tells the agent about the voice, so it can offer Kokoro instead of the user having to know it exists.
+ * - ready: a server voice is configured.
+ * - offer: no server voice, Kokoro can be set up here, and the user has not said no (`specboard voice kokoro decline`).
+ * - unfinished: setup started Kokoro but never got as far as writing voice.json (e.g. the shell running it timed out).
+ * - declined / unsupported: say nothing.
+ */
+export type VoiceState = 'ready' | 'offer' | 'unfinished' | 'declined' | 'unsupported';
+export function voiceState(cfg: VoiceConfig, dir: string, platform: NodeJS.Platform = process.platform): VoiceState {
+  if (cfg.tts) return 'ready';
+  let declined = false;
+  try { declined = (JSON.parse(readFileSync(join(dir, 'voice.json'), 'utf8')) as { kokoro?: unknown }).kokoro === 'declined'; } catch { /* no file */ }
+  if (declined) return 'declined';
+  if (platform !== 'darwin' && platform !== 'linux') return 'unsupported';
+  if (existsSync(join(dir, 'kokoro.pid')) || existsSync(join(dir, 'kokoro.json'))) return 'unfinished';
+  return 'offer';
+}
+
+export const VOICE_HINTS: Partial<Record<VoiceState, string>> = {
+  offer: 'The board is using the browser\'s built-in voice. specboard can set up Kokoro, a natural voice that runs on this machine: a one-time download of several hundred MB (Python packages and the model) that takes a few minutes. Ask the user once whether to install it. If they say yes, run `specboard voice kokoro setup --yes` with a shell timeout of at least 10 minutes (or in the background); if it stops early, run it again and it carries on. If they say no, run `specboard voice kokoro decline` so they are not asked again.',
+  unfinished: 'Kokoro setup was started earlier but did not finish, so the board is still using the browser voice. Run `specboard voice kokoro setup --yes` again with a shell timeout of at least 10 minutes: it picks up where it stopped.',
+};
+
+/** Narration speed a page may ask for. Kokoro-FastAPI and OpenAI both accept 0.25 to 4. */
+export const SPEED = { min: 0.25, max: 4 } as const;
+
 const EXT: Record<string, string> = { 'audio/webm': 'webm', 'audio/ogg': 'ogg', 'audio/mp4': 'mp4', 'audio/mpeg': 'mp3', 'audio/wav': 'wav', 'audio/x-wav': 'wav' };
 
 export async function transcribe(cfg: VoiceConfig['stt'], audio: Buffer, contentType: string): Promise<string> {
@@ -81,13 +107,18 @@ export async function transcribe(cfg: VoiceConfig['stt'], audio: Buffer, content
   return data.text.trim();
 }
 
-export async function synthesize(cfg: VoiceConfig['tts'], text: string): Promise<{ audio: Buffer; contentType: string }> {
+/**
+ * `speed` is passed to the server as the OpenAI audio API's `speed`, which Kokoro-FastAPI implements in the model itself
+ * (natural pacing, same pitch). At 1 it is left out, so a server that does not know the field sees the same request as before.
+ */
+export async function synthesize(cfg: VoiceConfig['tts'], text: string, speed = 1): Promise<{ audio: Buffer; contentType: string }> {
   if (!cfg) throw new VoiceError(501, 'server text-to-speech is not configured (set SPECBOARD_TTS_URL)');
   if (!text || text.length > LIMITS.maxTtsChars) throw new VoiceError(400, `text must be 1-${LIMITS.maxTtsChars} characters`);
+  if (!Number.isFinite(speed) || speed < SPEED.min || speed > SPEED.max) throw new VoiceError(400, `speed must be ${SPEED.min}-${SPEED.max}`);
   const res = await upstream(cfg.url, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ model: cfg.model, input: text, voice: cfg.voice, response_format: 'mp3' }),
+    body: JSON.stringify({ model: cfg.model, input: text, voice: cfg.voice, response_format: 'mp3', ...(speed !== 1 ? { speed } : {}) }),
   }, cfg.key);
   const contentType = res.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? 'audio/mpeg';
   if (!contentType.startsWith('audio/')) throw new VoiceError(502, 'voice upstream returned a non-audio response');

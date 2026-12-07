@@ -1,7 +1,7 @@
 // Board model -> Excalidraw scene. The page is a pure renderer: the server owns the model.
 import { convertToExcalidrawElements } from '@excalidraw/excalidraw';
 import type { ExcalidrawElement } from '@excalidraw/excalidraw/element/types';
-import { MAIN_SECTION, edgeId, sectionFrame, type Rect } from '@shared/graph';
+import { EDGE_FONT_SIZE, MAIN_SECTION, NODE_FONT_SIZE, SECTION_TITLE_SIZE, edgeId, sectionFrame, type Rect } from '@shared/graph';
 import type { Board, NodeKind } from '@shared/protocol';
 
 export const PREFIX = 'sb-';
@@ -45,7 +45,7 @@ function items(board: Board, visible: Set<string>): Item[] {
       type: 'rectangle', id: `${PREFIX}sec-${s.id}`, seed: seedOf(s.id), x: f.x, y: f.y, width: f.w, height: f.h,
       strokeColor: '#adb5bd', backgroundColor: 'transparent', strokeStyle: 'dashed', strokeWidth: 1, roughness: 0,
       roundness: { type: 3 }, locked: true, customData: { sb: s.id },
-    }, { type: 'text', id: `${PREFIX}sec-${s.id}-t`, x: f.x + 20, y: f.y + 12, text: s.title, fontSize: 22, strokeColor: '#868e96', locked: true }] });
+    }, { type: 'text', id: `${PREFIX}sec-${s.id}-t`, x: f.x + 20, y: f.y + 12, text: s.title, fontSize: SECTION_TITLE_SIZE, strokeColor: '#868e96', locked: true }] });
   }
 
   const nodes = new Map(board.nodes.map((n) => [n.id, n]));
@@ -56,7 +56,7 @@ function items(board: Board, visible: Set<string>): Item[] {
       type: st.shape, id: `${PREFIX}${n.id}`, seed: seedOf(n.id), x: n.x, y: n.y, width: n.w, height: n.h,
       strokeColor: st.stroke, backgroundColor: st.bg, fillStyle: 'solid', strokeWidth: 2, strokeStyle: st.dashed ? 'dashed' : 'solid',
       roundness: st.shape === 'rectangle' ? { type: 3 } : null,
-      label: { text: n.label, fontSize: 16 }, customData: { sb: n.id },
+      label: { text: n.label, fontSize: NODE_FONT_SIZE }, customData: { sb: n.id },
     }] });
   }
 
@@ -70,7 +70,7 @@ function items(board: Board, visible: Set<string>): Item[] {
       type: 'arrow', id: `${PREFIX}e-${id}`, seed: seedOf(id), x: p1.x, y: p1.y, points: [[0, 0], [p2.x - p1.x, p2.y - p1.y]],
       strokeColor: '#495057', strokeWidth: 2, strokeStyle: e.dashed ? 'dashed' : 'solid', endArrowhead: 'arrow', roughness: 0,
       start: { id: `${PREFIX}${e.from}` }, end: { id: `${PREFIX}${e.to}` },
-      ...(e.label ? { label: { text: e.label, fontSize: 14 } } : {}),
+      ...(e.label ? { label: { text: e.label, fontSize: EDGE_FONT_SIZE } } : {}),
       customData: { sb: id },
     }] });
   }

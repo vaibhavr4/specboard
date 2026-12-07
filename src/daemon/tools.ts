@@ -7,6 +7,7 @@ import { OpError, outline } from './model.js';
 import type { BoardStore } from './store.js';
 import type { EventQueue } from './events.js';
 import type { Hub } from './hub.js';
+import { VOICE_HINTS, type VoiceState } from './voice.js';
 
 export interface Ctx {
   store: BoardStore;
@@ -16,6 +17,8 @@ export interface Ctx {
   openBrowser(board: string): boolean;
   /** Page URL WITHOUT the token. */
   url(board: string): string;
+  /** Whether a natural server voice is set up, or can be offered. Optional so callers without voice need not supply it. */
+  voice?(): VoiceState;
 }
 
 export class ToolError extends Error {}
@@ -50,9 +53,13 @@ async function run(ctx: Ctx, name: ToolName, board: string, a: Record<string, an
       const b = store.open(board, a.title);
       const viewers = hub.viewers(board);
       const opened = viewers === 0 && a.open_browser !== false ? ctx.openBrowser(board) : false;
+      const voice = ctx.voice?.();
+      const voiceHint = voice ? VOICE_HINTS[voice] : undefined;
       return {
         board, url: ctx.url(board), viewers, opened_browser: opened,
         ...(viewers === 0 && !opened ? { hint: `No browser is viewing the board. Ask the user to run: specboard open ${board}` } : {}),
+        ...(voice ? { natural_voice: voice === 'ready' } : {}),
+        ...(voiceHint ? { voice_setup: voiceHint } : {}),
         outline: outline(b),
       };
     }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { applyOps, newBoard, OpError } from '../src/daemon/model.js';
-import { sectionFrame, visibleIds, resolveRef, edgeId } from '../src/shared/graph.js';
+import { applyOps, newBoard, OpError, sizeFor } from '../src/daemon/model.js';
+import { EDGE_FONT_SIZE, LINE_HEIGHT, NODE_FONT_SIZE, TEXT_PADDING, longestWord, sectionFrame, textWidth, visibleIds, resolveRef, edgeId, wrappedLines } from '../src/shared/graph.js';
 import { Id, Op as OpSchema, type Board, type Op } from '../src/shared/protocol.js';
 
 const apply = (b: Board, ops: Op[]) => applyOps(b, ops).board;
@@ -281,5 +281,54 @@ describe('several sections in one call', () => {
     expect(b.sections.map((s) => s.id)).toEqual(['s0', 's1']);
     const frames = b.sections.map((s) => sectionFrame(b, s));
     expect(overlaps(frames[0]!, frames[1]!)).toBe(false);
+  });
+});
+
+describe('text fits the layout', () => {
+  // Excalidraw's own rules: label width inside a shape, and the box size a label needs.
+  const usable = (w: number, ellipse: boolean) => (ellipse ? Math.round((w / 2) * Math.SQRT2) : w) - TEXT_PADDING * 2;
+  const needH = (lines: number, ellipse: boolean) => {
+    const t = Math.ceil(lines * NODE_FONT_SIZE * LINE_HEIGHT) + TEXT_PADDING * 2;
+    return ellipse ? Math.round((t / Math.SQRT2) * 2) : t;
+  };
+  const labels = ['Web app', 'Order service writes to the payments queue and retries on timeout', 'AuthenticationServiceGatewayController', 'Line one\nLine two\nLine three', 'WWWWWWWWWWWWWWWWWWWWWWWWWW MMMMMMMMMMMMMMMM'];
+
+  it('gives every box room for its label, so the page never grows a box over its neighbours', () => {
+    for (const kind of ['default', 'service', 'actor', 'note'] as const) {
+      for (const label of labels) {
+        const { w, h } = sizeFor(label, kind);
+        const ellipse = kind === 'actor';
+        const lines = wrappedLines(label, NODE_FONT_SIZE, usable(w, ellipse));
+        expect(h, `${kind}: ${label}`).toBeGreaterThanOrEqual(needH(lines, ellipse));
+        if (w < (ellipse ? 440 : 360)) expect(longestWord(label, NODE_FONT_SIZE), `${kind}: ${label}`).toBeLessThanOrEqual(usable(w, ellipse)); // no word split while it can widen
+      }
+    }
+    expect(sizeFor('API', 'service')).toEqual({ w: 200, h: 64 }); // short labels keep the usual box
+  });
+
+  it('wraps like Excalidraw: by word, honouring line breaks', () => {
+    expect(wrappedLines('a b c', 16, 1000)).toBe(1);
+    expect(wrappedLines('one\ntwo', 16, 1000)).toBe(2);
+    expect(wrappedLines('alpha beta', 16, textWidth('alpha', 16) + 1)).toBe(2);
+    expect(wrappedLines('W'.repeat(10), 16, textWidth('W'.repeat(5), 16))).toBe(2);
+  });
+
+  it('spaces columns so an edge label fits on its arrow instead of covering the boxes', () => {
+    const label = 'publishes order-created events';
+    const b = apply(newBoard('t'), [
+      { op: 'section', id: 's', title: 'S' },
+      { op: 'node', id: 'a', label: 'Orders', section: 's' },
+      { op: 'node', id: 'b', label: 'Bus', section: 's' },
+      { op: 'edge', from: 'a', to: 'b', label },
+    ]);
+    const [a, z] = [b.nodes.find((n) => n.id === 'a')!, b.nodes.find((n) => n.id === 'b')!];
+    const gap = z.x! - (a.x! + a.w);
+    expect(gap).toBeGreaterThanOrEqual(textWidth(label, EDGE_FONT_SIZE) + 10);
+  });
+
+  it('makes a section frame wide enough for its title', () => {
+    const title = 'Payments, refunds and chargebacks: the full lifecycle';
+    const b = apply(newBoard('t'), [{ op: 'section', id: 's', title }, { op: 'node', id: 'a', label: 'A', section: 's' }]);
+    expect(sectionFrame(b, b.sections.find((s) => s.id === 's')!).w).toBeGreaterThanOrEqual(textWidth(title, 22) + 20);
   });
 });

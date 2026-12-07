@@ -100,14 +100,25 @@ export async function ensureClone(d: Deps, dir: string, repo: string, ref: strin
   return fresh ? 'cloned' : 'updated';
 }
 
-/** The url/model/voice the daemon reads. Other keys in the file are kept; the file never holds a key. */
-export function writeVoiceFile(file: string, tts: { url: string; model: string; voice: string }): void {
+function updateVoiceFile(file: string, change: (cur: Record<string, unknown>) => Record<string, unknown>): void {
   let cur: Record<string, unknown> = {};
   try { const j = JSON.parse(readFileSync(file, 'utf8')); if (j && typeof j === 'object' && !Array.isArray(j)) cur = j; } catch { /* new or unreadable: start over */ }
   const tmp = `${file}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify({ ...cur, tts }, null, 2)}\n`, { mode: 0o600 });
+  writeFileSync(tmp, `${JSON.stringify(change(cur), null, 2)}\n`, { mode: 0o600 });
   renameSync(tmp, file);
   chmodSync(file, 0o600);
+}
+
+/** The url/model/voice the daemon reads. Other keys in the file are kept (except a past "no thanks"); the file never holds a key. */
+export function writeVoiceFile(file: string, tts: { url: string; model: string; voice: string }): void {
+  updateVoiceFile(file, ({ kokoro: _declined, ...cur }) => ({ ...cur, tts }));
+}
+
+/** The user said no to Kokoro: agents stop offering it (board_open leaves out voice_setup). Setup clears this. */
+export function declineKokoro(home: string): string {
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  updateVoiceFile(kokoroPaths(home).voiceFile, (cur) => ({ ...cur, kokoro: 'declined' }));
+  return 'OK: agents will not offer to install Kokoro again. To set it up later, run: specboard voice kokoro setup';
 }
 
 function startScript(d: Deps, dir: string): string {

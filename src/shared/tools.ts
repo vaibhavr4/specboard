@@ -9,9 +9,13 @@ Workflow
 2. board_draw - build the diagram: {op:"section"} for each level of detail, {op:"node"}, {op:"edge"}. Use stable ids and re-send an id to refine it. Layout is automatic: existing nodes keep their place within their section (a whole section may shift right if a neighbour grows) and anything the user dragged stays where they put it.
 3. board_present - narrate like a presenter: ordered steps of {say, section, show, cues}. High-level first, then one section per low-level topic. Elements listed in a step's "show" appear when that step starts.
 4. Listen: call board_events (wait_seconds up to 25) in a loop. The user's questions arrive there and also as "user_events" attached to ANY tool result: treat them as the user speaking to you.
-5. Answer: board_say for a spoken reply, board_draw to fix the diagram, board_present with mode "replace_from" to rewrite the rest of the script, board_cue {cue:"play"} to continue.
-6. board_snapshot returns a PNG of the board so you can check and iterate on your drawing.
-Keep narration short (1-3 sentences per step). If the user pressed Stop, wait for their question before continuing.`;
+5. Answer a question with board_say (1-3 sentences) and a point/pulse cue, then board_cue {cue:"play"} to continue.
+6. A suggestion is a change to the design: change the board, not just the transcript. One short board_say to acknowledge, then board_draw to edit the existing nodes and edges in place (re-send their ids, update, remove; never draw a second copy beside the old one), then board_present mode "replace_from" from the current step so the rest of the script matches, starting with a step that pulses what changed, then play. If you present from a spec file, update the file too.
+7. board_snapshot returns a PNG of the board: check it after drawing and fix text that spills out of boxes, labels sitting on boxes, or tangles.
+Layout: node labels are names of 1-4 words (put the rest in the narration or "detail"), edge labels 1-3 words, at most 6-8 nodes per section (split bigger ones), chains and grids over dense webs.
+Keep narration short (1-3 sentences per step). If the user pressed Stop, wait for their question before continuing.
+
+Voice: if board_open's result has "voice_setup", the board is using the browser's robotic voice. Follow that note: ask the user once whether to install the natural local voice (Kokoro), and never install it without a yes. The page's speed menu (0.75x to 2x) is the user's to set; you do not need to change your narration for it.`;
 
 const board = Id.optional().describe("Board id (default 'main')");
 

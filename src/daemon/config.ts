@@ -2,7 +2,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 export const DEFAULT_PORT = 4777;
-export const VERSION = '0.1.0';
+export const VERSION = '0.1.1';
 
 export function dataDir(env: NodeJS.ProcessEnv = process.env): string {
   return env.SPECBOARD_HOME ?? join(homedir(), '.specboard');

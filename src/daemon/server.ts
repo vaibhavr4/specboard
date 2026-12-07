@@ -13,7 +13,7 @@ import { Hub } from './hub.js';
 import { NONCE, bearer, healthProof, hostAllowed, originAllowed, tokenOk } from './security.js';
 import { BoardStore } from './store.js';
 import { ToolError, callTool, type Ctx } from './tools.js';
-import { VoiceError, synthesize, transcribe, type VoiceConfig } from './voice.js';
+import { VoiceError, synthesize, transcribe, voiceState, type VoiceConfig } from './voice.js';
 
 export interface DaemonOptions {
   dataDir: string;
@@ -26,6 +26,8 @@ export interface DaemonOptions {
   devOrigin?: string;
   /** Override for tests; default opens the system browser. */
   openBrowser?: (url: string) => void;
+  /** Override for tests; default is this machine's. Decides whether Kokoro setup is offered. */
+  platform?: NodeJS.Platform;
 }
 
 const MIME: Record<string, string> = {
@@ -68,6 +70,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
   const ctx: Ctx = {
     store, events, hub,
     url: pageUrl,
+    voice: () => voiceState(opts.voice, opts.dataDir, opts.platform),
     openBrowser: (board) => {
       const url = `${pageUrl(board)}#c=${mintLaunchCode()}`;
       if (opts.openBrowser) { opts.openBrowser(url); return true; }
@@ -144,9 +147,10 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     }
     if (method === 'POST' && path === '/api/tts') {
       try {
-        const body = (await readJson(req, 16 * 1024)) as { text?: unknown };
+        const body = (await readJson(req, 16 * 1024)) as { text?: unknown; speed?: unknown };
         if (typeof body.text !== 'string') throw new VoiceError(400, 'text is required');
-        const { audio, contentType } = await synthesize(opts.voice.tts, body.text);
+        if (body.speed !== undefined && typeof body.speed !== 'number') throw new VoiceError(400, 'speed must be a number');
+        const { audio, contentType } = await synthesize(opts.voice.tts, body.text, body.speed ?? 1);
         res.writeHead(200, { 'content-type': contentType, 'content-length': audio.length, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
         return void res.end(audio);
       } catch (e) { return voiceError(res, e); }

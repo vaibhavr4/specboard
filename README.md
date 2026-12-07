@@ -88,6 +88,8 @@ Out of the box the page uses the browser's speech recognition and speech synthes
 node dist/cli/index.js voice kokoro setup        # then reload the board and pick "Server voice"
 ```
 
+Agents that use the plugin offer this themselves: when the board has no natural voice, `board_open` tells the agent, and it asks you once whether to install Kokoro (it never installs without a yes, and `specboard voice kokoro decline` stops the question). The **speed** menu in the page (0.75x to 2x) makes the narration faster; with Kokoro the model itself speaks faster, so the voice stays natural.
+
 Tested on macOS (Apple Silicon); the Linux path is written but untested, and Windows is not supported by the command. Or point the daemon at any OpenAI-compatible STT/TTS server. Keys live only in the daemon's environment and nothing about the voice servers is sent to the browser. See [docs/voice.md](docs/voice.md).
 
 ## Security
@@ -105,6 +107,7 @@ Verified by automated tests and a real browser run: drawing and layout, progress
 - Updates are deltas: after one full board, the daemon sends numbered patches holding only what changed (on a 60-node board, a transcript line is about 210 bytes instead of 17 KB), and the page re-converts only the changed shapes and their arrows. A page that misses a patch asks for the whole board again. A new script still sends the whole board once.
 - `web/src/App.tsx` mixes wiring, audio and scene sync through a ref mirror of state; the planned split moves board, playback and the player into one controller behind `useSyncExternalStore`.
 - Section frames can shift right as a unit when a neighbouring section grows; nodes you drag keep their place within their section.
+- Boxes are sized to their labels with the page font's real character widths, and columns are spaced so edge labels fit on their arrows. Nodes drawn before this change keep their stored size until their label is updated. Very long labels still make large boxes: the `present-spec` skill and the server guide tell agents to keep labels short.
 - The author email in git history is whatever your `git config user.email` is; use a GitHub noreply address before making a repository public.
 
 ## Layout

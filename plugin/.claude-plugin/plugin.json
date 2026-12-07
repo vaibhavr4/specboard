@@ -1,6 +1,6 @@
 {
   "name": "specboard",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A live whiteboard your agent draws on and narrates while you watch, interrupt and ask questions. Optional natural local voice with Kokoro.",
   "author": {
     "name": "Vaibhav Rangarajan",
@@ -24,7 +24,8 @@
       "release-assets.githubusercontent.com",
       "huggingface.co",
       "pypi.org",
-      "files.pythonhosted.org"
+      "files.pythonhosted.org",
+      "download.pytorch.org"
     ]
   }
 }

@@ -26,7 +26,7 @@ Everything else: add a stdio server entry with `command` `node` and `args` `["/a
 
 The user's questions are the point, so there are three delivery paths. Use whichever your harness can do; they can be combined.
 
-1. **Piggy-backed (zero setup).** Every tool result includes a `user_events` array when something is pending: questions (with the step they were asked on and the selected nodes), Stop/Resume, drags (`edited`), and `done` when the script finishes. An agent that keeps working with the board sees them on its next call.
+1. **Piggy-backed (zero setup).** Every tool result includes a `user_events` array when something is pending: questions (with the step they were asked on and the selected nodes), Stop/Resume, drags (`edited`), hand edits sent with the page's Send to agent button (`board_edits`, with the user's note), and `done` when the script finishes. An agent that keeps working with the board sees them on its next call.
 2. **Long-poll.** Call `board_events` (or `specboard events <board> --wait 25`) to block until the user says something. The workflow in the server instructions has the agent do this after presenting, in a loop, until the user is satisfied.
 3. **Webhook push.** Set `SPECBOARD_WEBHOOK_URL` (and optionally `SPECBOARD_WEBHOOK_TOKEN`) on the daemon and every event is POSTed as `{"source":"specboard","board":"<id>","event":{...}}` with `Authorization: Bearer <token>`. Use this to wake a harness that is otherwise idle, for example by injecting a prompt into a session.
 

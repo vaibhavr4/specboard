@@ -12,6 +12,7 @@ import { Player } from './player';
 import { authFetch, Socket, type LinkStatus } from './net';
 import { SceneCache, isModelElement } from './render';
 import { applyPatch } from '@shared/patch';
+import { collectEdits, type Collected, type SceneEl } from '@shared/edits';
 import { SPEEDS, SpeechQueue, browserSpeaker, recorderAvailable, serverSpeaker, silentSpeaker, speedLabel, startRecorder, startWebSpeech, webSpeechAvailable, type Speaker } from './voice';
 
 type VoiceMode = 'server' | 'browser' | 'off';
@@ -45,10 +46,12 @@ export function App({ boardId }: { boardId: string }) {
   const [toast, setToast] = useState<string | null>(null);
   const [follow, setFollow] = useState(true);
   const [waitingSince, setWaitingSince] = useState<number | null>(null);
+  /** Hand edits not yet sent to the agent (new boxes, arrows, renames, deletions), found by scanning the canvas. */
+  const [edits, setEdits] = useState<Collected | null>(null);
 
   // Latest values for callbacks that outlive a render (player, socket, camera).
-  const live = useRef({ api, board, pb, follow, voiceMode, caps, pause, draft, speed });
-  live.current = { api, board, pb, follow, voiceMode, caps, pause, draft, speed };
+  const live = useRef({ api, board, pb, follow, voiceMode, caps, pause, draft, speed, stepIndex, edits });
+  live.current = { api, board, pb, follow, voiceMode, caps, pause, draft, speed, stepIndex, edits };
   const sock = useRef<Socket | null>(null);
   const selection = useRef<string[]>([]);
   const expectedView = useRef<View | null>(null);
@@ -61,6 +64,11 @@ export function App({ boardId }: { boardId: string }) {
   const field = useRef<HTMLInputElement>(null);
   /** Bumped whenever the user takes the floor (asks, presses Stop): an agent "play" that was waiting its turn is dropped. */
   const userEpoch = useRef(0);
+  /** The edits in flight to the agent, until the daemon answers with `sent`. */
+  const sending = useRef<Collected | null>(null);
+  const scanTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** The board revision and step the canvas was last drawn for: edits are only read from a canvas that matches the board. */
+  const drawn = useRef<{ rev: number; step: number | null } | null>(null);
   /** The newest hush this page has heard; sent with every playback report so the server can tell stale ones apart. */
   const hushSeen = useRef(0);
   const speakers = useMemo(() => {
@@ -188,11 +196,24 @@ export function App({ boardId }: { boardId: string }) {
           }
           break;
         }
+        case 'sent': {
+          const sent = sending.current;
+          sending.current = null;
+          if (!m.ok) { setWaitingSince(null); say(m.error ?? 'Not sent.'); }
+          const a = live.current.api;
+          if (a && m.refs?.length) { // the sketches are board items now: drop the hand-drawn copies
+            const gone = new Set(m.refs.flatMap((r) => [r, ...(sent?.extra[r] ?? [])]));
+            a.updateScene({ elements: a.getSceneElements().filter((el) => !gone.has(el.id) && !('containerId' in el && el.containerId && gone.has(el.containerId))), captureUpdate: CaptureUpdateAction.NEVER });
+          }
+          if (m.ok) { live.current.draft = ''; setDraft(''); say(`Sent to the agent: ${sent?.summary || 'your note'}.`); }
+          scheduleScan(0);
+          break;
+        }
         case 'error': say(m.message); break;
       }
     };
     const tellVisible = () => { sock.current?.send({ t: 'visible', visible: document.visibilityState === 'visible' }); };
-    const s = new Socket(boardId, onMsg, (st) => { setLink(st); if (st === 'open') tellVisible(); }); // also after every reconnect
+    const s = new Socket(boardId, onMsg, (st) => { setLink(st); if (st === 'open') tellVisible(); else sending.current = null; }); // also after every reconnect
     sock.current = s;
     s.connect();
     document.addEventListener('visibilitychange', tellVisible);
@@ -227,6 +248,7 @@ export function App({ boardId }: { boardId: string }) {
       const user = api.getSceneElements().filter((el) => !isModelElement(el as { id: string; containerId?: string | null }));
       api.updateScene({ elements: [...els, ...user] as ExcalidrawElement[], captureUpdate: CaptureUpdateAction.NEVER });
     }
+    drawn.current = { rev: board.rev, step: stepIndex };
 
     const prev = prevVisible.current;
     prevVisible.current = visible;
@@ -237,7 +259,23 @@ export function App({ boardId }: { boardId: string }) {
   }, [api, board?.rev, stepIndex]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ------------------------------------------------------- scene -> user intent
+  /** Looks for hand edits the agent has not seen. Debounced: onChange fires on every pointer move. */
+  const scheduleScan = useCallback((ms = 250) => {
+    if (scanTimer.current) clearTimeout(scanTimer.current);
+    scanTimer.current = setTimeout(() => {
+      scanTimer.current = null;
+      const { api: a, board: b, stepIndex: si } = live.current;
+      if (!a || !b || sending.current) return;
+      if (drawn.current?.rev !== b.rev || drawn.current.step !== si) return scheduleScan(); // the canvas has not caught up with the board yet
+      const found = collectEdits(b, a.getSceneElements() as unknown as SceneEl[], visibleIds(b, si));
+      const next = found.count ? found : null;
+      setEdits((prev) => (prev && next && JSON.stringify(prev.edits) === JSON.stringify(next.edits) && prev.ignored === next.ignored ? prev : next));
+    }, ms);
+  }, []);
+  useEffect(() => () => { if (scanTimer.current) clearTimeout(scanTimer.current); }, []);
+
   const onChange = useCallback((elements: readonly ExcalidrawElement[], s: { scrollX: number; scrollY: number; zoom: { value: number }; selectedElementIds: Readonly<Record<string, boolean>> }) => {
+    scheduleScan();
     const v: View = { scrollX: s.scrollX, scrollY: s.scrollY, zoom: s.zoom.value };
     setView((p) => (sameView(p, v) ? p : v));
     if (expectedView.current && !sameView(expectedView.current, v) && live.current.follow) setFollow(false); // the user took the camera
@@ -248,7 +286,7 @@ export function App({ boardId }: { boardId: string }) {
       const parent = 'containerId' in el && el.containerId ? (byId?.get(el.containerId)?.customData?.sb as string | undefined) : undefined;
       return own ?? parent ?? [];
     }))];
-  }, []);
+  }, [scheduleScan]);
 
   /** After a drag ends, tell the server which nodes the user repositioned so they stay put. */
   const onPointerUp = useCallback(() => {
@@ -274,6 +312,24 @@ export function App({ boardId }: { boardId: string }) {
     adhoc.abort();
     player.pause();
     setDraft('');
+    setReview(false);
+    setWaitingSince(Date.now());
+    return true;
+  }, [player, adhoc]);
+
+  /** "Send to agent": the hand edits since the agent last drew, with whatever is in the box as a note. */
+  const sendEdits = useCallback((): boolean => {
+    const e = live.current.edits;
+    if (!e || sending.current) return false;
+    const note = live.current.draft.trim();
+    const stepId = live.current.pb.stepId;
+    const sent = sock.current?.send({ t: 'send', edits: e.edits, ...(note ? { note } : {}), ...(stepId ? { stepId } : {}) });
+    if (!sent) return false;
+    sending.current = e;
+    setEdits(null);
+    userEpoch.current++;
+    adhoc.abort();
+    player.pause();
     setReview(false);
     setWaitingSince(Date.now());
     return true;
@@ -349,7 +405,7 @@ export function App({ boardId }: { boardId: string }) {
       : auto ? 'Sending after this pause. Keep talking to continue.' : 'Stopping after this pause. Keep talking to continue.')
     : review ? 'Press Enter to send, or keep editing.'
     : null;
-  const placeholder = listening ? 'Listening…' : waiting ? 'Waiting for the agent…' : 'Ask a question or request a change';
+  const placeholder = listening ? 'Listening…' : edits ? 'Add a note for the agent (optional)' : waiting ? 'Waiting for the agent…' : 'Ask a question or request a change';
   const linkLabel = { open: 'live', connecting: 'connecting', closed: 'reconnecting', unauthorized: 'not authorised' }[link];
 
   return (
@@ -407,7 +463,7 @@ export function App({ boardId }: { boardId: string }) {
           )}
           {toast && <div className="toast" role="status">{toast}</div>}
 
-          <form className={`chat${listening ? ' live' : ''}${busy ? ' busy' : ''}`} onSubmit={(e) => { e.preventDefault(); if (!busy && !ask(draft, 'text')) say('Not sent: the board connection is down. Your text is still in the box; try again when the pill says “live”.'); }}>
+          <form className={`chat${listening ? ' live' : ''}${busy ? ' busy' : ''}`} onSubmit={(e) => { e.preventDefault(); if (busy) return; if (!(edits ? sendEdits() : ask(draft, 'text'))) say('Not sent: the board connection is down. Your text is still in the box; try again when the pill says “live”.'); }}>
             <button ref={micBtn} type="button" className={`icon mic${listening ? ' on' : ''}${listening && mic.phase === 'speaking' ? ' hearing' : ''}`} disabled={!micOk}
               aria-pressed={listening} aria-disabled={mic.state === 'transcribing' || mic.state === 'sending'} aria-label="Dictate a question"
               title={!micOk ? 'No speech input available' : listening ? 'Click to stop and send now' : mic.state === 'starting' ? 'Click to cancel' : 'Click once, then talk. It sends when you pause.'}
@@ -417,7 +473,9 @@ export function App({ boardId }: { boardId: string }) {
             <input ref={field} value={draft} maxLength={2000} aria-label="Ask a question" placeholder={placeholder}
               onChange={(e) => { live.current.draft = e.target.value; setDraft(e.target.value); setReview(false); if (dictation.state !== 'idle') dictation.interrupt(); }}
               onKeyDown={(e) => { if (e.key === 'Enter' && dictation.state === 'listening') { e.preventDefault(); dictation.toggle(live.current.draft); } }} />
-            <button type="submit" className="btn send" disabled={!draft.trim() || busy}>Ask</button>
+            {edits
+              ? <button type="submit" className="btn send agent" disabled={busy} title="Send your changes to the board, and the note in the box if any, to the agent">Send to agent</button>
+              : <button type="submit" className="btn send" disabled={!draft.trim() || busy}>Ask</button>}
             {busy
               ? <button type="button" className="btn cancel" onClick={() => dictation.cancel()} title="Esc">{mic.state === 'sending' ? 'Edit' : 'Cancel'}</button>
               : playing
@@ -425,7 +483,8 @@ export function App({ boardId }: { boardId: string }) {
                 : <button type="button" className="btn play" disabled={!script.length} onClick={resume}>{pb.status === 'done' || pb.status === 'idle' ? 'Play' : 'Resume'}</button>}
             {listening && mic.phase === 'pausing' && <span className="countdown" aria-hidden="true" style={{ animationDuration: `${Math.max(100, PAUSES[pause] - DEFAULTS.quietAfterMs)}ms` }} />}
           </form>
-          {status && <div className="hint status">{status}</div>}
+          {status ? <div className="hint status">{status}</div>
+            : edits && <div className="hint status">You changed the board: {edits.summary}.{edits.ignored ? ` ${edits.ignored} freehand ${edits.ignored === 1 ? 'mark stays' : 'marks stay'} on your screen only.` : ''} Add a note if you like, then Send to agent.</div>}
           <div className="sr-only" role="status" aria-live="polite">{status ?? ''}</div>
           {waitingSince !== null && Date.now() - waitingSince > 15_000 && <div className="hint">Question sent. The agent picks it up the next time it checks the board.</div>}
         </section>

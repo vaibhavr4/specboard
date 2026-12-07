@@ -30,6 +30,7 @@ code { background: #eef0f2; padding: 1px 5px; border-radius: 4px; font-size: .92
 .btn.ghost { padding: 5px 10px; font-weight: 500; }
 .btn.ghost.on { border-color: var(--accent); color: var(--accent); }
 .btn.send { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.btn.send.agent { background: #6741d9; border-color: #6741d9; }
 .btn.play { background: var(--ok); color: #fff; border-color: var(--ok); }
 .btn.stop { background: #e03131; color: #fff; border-color: #e03131; }
 .btn.cancel { background: #fff; color: #c92a2a; border-color: #e03131; }

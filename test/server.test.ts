@@ -176,6 +176,46 @@ describe('user -> agent feedback loop', () => {
     expect(g.body.user_events[0]).toMatchObject({ type: 'edited', ids: ['a'] });
     ws.close();
   });
+  it('applies the edits sent with Send to agent, tells the agent with the note, and answers the page', async () => {
+    await tool('board_draw', { board: 'collab', ops: [{ op: 'node', id: 'gw', label: 'Gateway' }, { op: 'node', id: 'db', label: 'DB' }, { op: 'edge', from: 'gw', to: 'db' }] });
+    const { ws, msgs } = await connect('collab');
+    ws.send(JSON.stringify({ t: 'send', note: 'Rate limit before the gateway', stepId: 's1', edits: {
+      added: [{ ref: 'k1', label: 'Rate limiter', shape: 'box', x: 900, y: 40 }],
+      connected: [{ ref: 'a1', from: 'new:k1', to: 'gw', label: 'allows' }],
+      renamed: [{ id: 'db', label: 'Orders DB' }],
+      removed: ['gw:db'],
+    } }));
+    await until(() => msgs.some((m) => m.t === 'sent'));
+    expect(msgs.find((m) => m.t === 'sent')).toMatchObject({ ok: true, refs: ['k1', 'a1'] });
+    const g = await tool('board_get', { board: 'collab', full: true });
+    const b = g.body.board;
+    expect(b.nodes.find((n: any) => n.id === 'rate-limiter')).toMatchObject({ label: 'Rate limiter', x: 900, y: 40 });
+    expect(b.nodes.find((n: any) => n.id === 'db').label).toBe('Orders DB');
+    expect(b.edges.map((e: any) => e.id)).toEqual(['rate-limiter:gw']);
+    expect(b.log.at(-1)).toMatchObject({ role: 'user', stepId: 's1' });
+    expect(b.log.at(-1).text).toContain('Rate limit before the gateway');
+    const ev = g.body.user_events.find((e: any) => e.type === 'board_edits');
+    expect(ev).toMatchObject({
+      note: 'Rate limit before the gateway', stepId: 's1',
+      added: [{ id: 'rate-limiter', label: 'Rate limiter', kind: 'default' }],
+      connected: ['rate-limiter:gw'], renamed: [{ id: 'db', from: 'DB', to: 'Orders DB' }], removed: ['gw:db'],
+    });
+    expect((await tool('board_draw', { board: 'collab', ops: [{ op: 'undo' }] })).status).toBe(200); // the agent can undo them like its own
+    expect((await tool('board_get', { board: 'collab', full: true })).body.board.nodes.map((n: any) => n.id)).toEqual(['gw', 'db']);
+    ws.close();
+  });
+  it('answers Send to agent with an error when nothing is left to apply', async () => {
+    await tool('board_draw', { board: 'collab2', ops: [{ op: 'node', id: 'a', label: 'A' }] });
+    const { ws, msgs } = await connect('collab2');
+    ws.send(JSON.stringify({ t: 'send', edits: { added: [], connected: [], renamed: [{ id: 'gone', label: 'x' }], removed: [] } }));
+    await until(() => msgs.some((m) => m.t === 'sent'));
+    expect(msgs.find((m) => m.t === 'sent')).toMatchObject({ ok: false });
+    expect(daemon.events.pending('collab2')).toBe(0);
+    ws.send(JSON.stringify({ t: 'send', edits: { added: [{ ref: 'x', label: 'y'.repeat(600), shape: 'box', x: 0, y: 0 }], connected: [], renamed: [], removed: [] } }));
+    await new Promise((r) => setTimeout(r, 100)); // over the schema's limit: dropped like any malformed message
+    expect(msgs.filter((m) => m.t === 'sent')).toHaveLength(1);
+    ws.close();
+  });
   it('pushes say and cue messages to the page and warns when nobody is watching', async () => {
     const none = await tool('board_say', { board: 'speak', text: 'nobody home' });
     expect(none.body.spoken).toBe(false);

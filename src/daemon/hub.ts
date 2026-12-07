@@ -4,6 +4,8 @@ import type { IncomingMessage } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { diffBoard } from '../shared/patch.js';
 import { ClientMsgSchema, Id, type Board, type ClientMsg, type Cue, type Playback, type ServerMsg, type UserEvent } from '../shared/protocol.js';
+import { planEdits } from './edits.js';
+import { OpError } from './model.js';
 import type { BoardStore } from './store.js';
 
 const MAX_CLIENTS = 64;
@@ -114,10 +116,44 @@ export class Hub {
       if (msg.playback.status === 'done' && prev.status !== 'done') this.onUserEvent(id, { type: 'done' });
     } else if (msg.t === 'visible') {
       c.visible = msg.visible;
+    } else if (msg.t === 'send') {
+      this.receiveEdits(c, msg);
     } else if (msg.t === 'moved') {
       const moved = this.store.moveNodes(id, msg.moves);
       if (moved.length) this.onUserEvent(id, { type: 'edited', ids: moved, summary: `user moved ${moved.length} node(s): ${moved.slice(0, 5).join(', ')}` });
     }
+  }
+
+  /**
+   * "Send to agent": the user paused, edited the board by hand and sent it. Their edits become board items at once
+   * (undoable like any draw), and the agent hears what changed and the note, to fold into the design.
+   */
+  private receiveEdits(c: Client, msg: Extract<ClientMsg, { t: 'send' }>): void {
+    const id = c.board;
+    this.claim(c);
+    const pb = this.store.playback(id);
+    if (pb.status === 'playing') this.store.setPlayback(id, { ...pb, status: 'paused' });
+    const plan = planEdits(this.store.open(id), msg.edits);
+    const note = msg.note?.trim() || undefined;
+    if (!plan.ops.length && !note) {
+      this.send(c, { t: 'sent', ok: false, refs: plan.refs, error: plan.skipped.length ? 'The board changed while you were editing, so there was nothing left to send.' : 'Nothing to send.' });
+      return;
+    }
+    if (plan.ops.length) {
+      try { this.store.apply(id, plan.ops); } catch (e) {
+        if (!(e instanceof OpError)) throw e;
+        this.send(c, { t: 'sent', ok: false, error: `Not sent: ${e.message}` });
+        return;
+      }
+    }
+    const summary = plan.summary || 'no board changes';
+    this.store.addLog(id, 'user', note ? `${note} (board edits: ${summary})` : `Board edits: ${summary}`, { via: 'text', ...(msg.stepId ? { stepId: msg.stepId } : {}) });
+    this.onUserEvent(id, {
+      type: 'board_edits', summary, ...(note ? { note } : {}), ...(msg.stepId ? { stepId: msg.stepId } : {}),
+      added: plan.added, connected: plan.connected, renamed: plan.renamed, removed: plan.removed,
+      ...(plan.skipped.length ? { skipped: plan.skipped } : {}),
+    });
+    this.send(c, { t: 'sent', ok: true, refs: plan.refs, summary });
   }
 
   /**

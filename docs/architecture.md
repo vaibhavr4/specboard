@@ -38,6 +38,13 @@
 3. The agent receives it attached to its next tool result, from `board_events`, or via the webhook.
 4. It answers with `board_say` (spoken and logged), updates the board with `board_draw`, and optionally rewrites the remaining script with `board_present mode=replace_from`. Every change is broadcast as a numbered patch of only what changed (`src/shared/patch.ts`); a page that misses one sends `{t:'resync'}` and gets the whole board. The page re-converts only the changed shapes, each changed arrow together with its end shapes so Excalidraw binds it, and then recomputes every shape's list of bound arrows (`SceneCache` in `web/src/render.ts`). New nodes pulse and the camera follows unless the user has taken the camera.
 
+## Data flow of Send to agent
+
+1. The user stops the presentation and edits the canvas by hand. Every change of the canvas schedules a scan (`collectEdits` in `src/shared/edits.ts`), once the canvas matches the board's revision and step: it compares the canvas with the model and lists sketched shapes and loose text (`added`), arrows between boxes, sketched or not (`connected`, ends found by binding or by where the arrow stops), board nodes and arrows whose text changed (`renamed`), board items deleted (`removed`), and board arrows dragged onto other boxes (removed plus connected). Items hidden until a later step are never counted as deleted.
+2. While anything is listed, the composer's button reads **Send to agent**. Pressing it sends `{t:'send', edits, note?, stepId?}`.
+3. The hub (`receiveEdits`) pauses playback, turns the edits into ops (`planEdits` in `src/daemon/edits.ts`: ids from labels, positions pinned where drawn, a new node goes in the section frame it was drawn in or the section of a node it connects to) and applies them like any `board_draw`, so they are undoable. Edits that no longer fit (the board changed meanwhile) are skipped and listed.
+4. The transcript gets one user line, the agent gets one `board_edits` event (what was added, connected, renamed, removed, plus the note), and the page gets `{t:'sent', ok, refs}`: it then deletes its hand-drawn copies of the items the board now holds.
+
 ## Persistence
 
 One JSON file per board in `~/.specboard/boards/` (mode 0600), written atomically after a 250 ms debounce. `specboard export` writes the same model to a file you can commit as a living spec.

@@ -93,7 +93,13 @@ Then ask your agent: *"Present this spec on a specboard: overview first, then on
 
 ## How the feedback loop works
 
-User actions (questions, Stop/Resume, dragging a node, finishing the script) become events. The agent receives them three ways, so any harness architecture works: attached to **every tool result** as `user_events`; by calling **`board_events`** to wait; or pushed to your own **webhook**. A question carries the step it was asked on and the nodes the user had selected. Nodes the user drags are pinned: the agent's later edits never move them.
+User actions (questions, Stop/Resume, dragging a node, Send to agent, finishing the script) become events. The agent receives them three ways, so any harness architecture works: attached to **every tool result** as `user_events`; by calling **`board_events`** to wait; or pushed to your own **webhook**. A question carries the step it was asked on and the nodes the user had selected. Nodes the user drags are pinned: the agent's later edits never move them.
+
+## Editing the board with the agent
+
+You can work on the board together. Press **Stop**, then change the board yourself: draw a box (and type its name inside), draw an arrow from one box to another, double-click a box or arrow to rename it, or delete one. The chat box then shows what you changed and its button turns into **Send to agent**. Type a note if you like ("rate limit before the gateway") and press it.
+
+Your edits become real board items straight away, pinned where you drew them, and the agent gets them as one `board_edits` event with your note. It acknowledges in a line, folds the change into the design in place (and into the spec file, if it presents from one), rewrites the rest of the script and carries on presenting. Freehand strokes and arrows that end on nothing stay on your screen only. The agent can `undo` your edits like its own.
 
 ## Voice
 

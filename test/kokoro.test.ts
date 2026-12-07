@@ -4,8 +4,8 @@ import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { creditAndStar, ensureClone, KOKORO, kokoroPaths, probe, realDeps, setupKokoro, smokeTest, startKokoro, stopKokoro, writeVoiceFile, type Deps } from '../src/cli/kokoro.js';
-import { loadVoice } from '../src/daemon/voice.js';
+import { creditAndStar, declineKokoro, ensureClone, KOKORO, kokoroPaths, probe, realDeps, setupKokoro, smokeTest, startKokoro, stopKokoro, writeVoiceFile, type Deps } from '../src/cli/kokoro.js';
+import { loadVoice, voiceState } from '../src/daemon/voice.js';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'sb-kokoro-'));
 const listen = (handler: (path: string) => { status?: number; type?: string; body: string | Buffer }) =>
@@ -78,6 +78,25 @@ describe('voice.json', () => {
     writeVoiceFile(f, { url: 'http://127.0.0.1:8880/v1/audio/speech', model: 'kokoro', voice: 'af_bella' });
     expect(JSON.parse(readFileSync(f, 'utf8'))).toEqual({ other: 1, tts: { url: 'http://127.0.0.1:8880/v1/audio/speech', model: 'kokoro', voice: 'af_bella' } });
     expect(statSync(f).mode & 0o777).toBe(0o600);
+  });
+  it('remembers a "no thanks" to Kokoro until setup runs, without breaking the daemon\'s reading of the file', () => {
+    const home = tmp();
+    expect(voiceState({}, home, 'darwin')).toBe('offer');
+    expect(voiceState({}, home, 'win32')).toBe('unsupported');
+    declineKokoro(home);
+    const f = kokoroPaths(home).voiceFile;
+    expect(JSON.parse(readFileSync(f, 'utf8'))).toEqual({ kokoro: 'declined' });
+    expect(statSync(f).mode & 0o777).toBe(0o600);
+    expect(voiceState({}, home, 'darwin')).toBe('declined');
+    expect(loadVoice({}, home).tts).toBeUndefined();
+    writeVoiceFile(f, { url: 'http://127.0.0.1:8880/v1/audio/speech', model: 'kokoro', voice: 'af_bella' });
+    expect(JSON.parse(readFileSync(f, 'utf8'))).not.toHaveProperty('kokoro');
+    expect(voiceState(loadVoice({}, home), home, 'darwin')).toBe('ready');
+  });
+  it('spots a setup that started Kokoro but never turned it on', () => {
+    const home = tmp();
+    writeFileSync(kokoroPaths(home).pid, JSON.stringify({ pid: 1, port: 8880 }));
+    expect(voiceState({}, home, 'darwin')).toBe('unfinished');
   });
 });
 

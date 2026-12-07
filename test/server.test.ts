@@ -14,7 +14,7 @@ const KEY = 'SECRET-UPSTREAM-KEY';
 
 let daemon: Daemon, base: string, port: number, dir: string, web: string;
 let stt: Server, tts: Server, hook: Server;
-const seen = { sttAuth: '' as string | undefined, hook: [] as any[], hookAuth: '' as string | undefined };
+const seen = { sttAuth: '' as string | undefined, hook: [] as any[], hookAuth: '' as string | undefined, ttsBody: null as any };
 let ttsStatus = 200;
 let ttsType = 'audio/mpeg';
 
@@ -50,8 +50,10 @@ beforeAll(async () => {
     req.on('end', () => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ text: '  hello board  ' })); });
   });
   tts = createServer((req, res) => {
-    req.resume();
+    let b = '';
+    req.on('data', (c) => (b += c));
     req.on('end', () => {
+      try { seen.ttsBody = JSON.parse(b); } catch { seen.ttsBody = null; }
       if (ttsStatus !== 200) { res.statusCode = ttsStatus; res.end(`upstream secret detail ${KEY}`); return; }
       res.setHeader('content-type', ttsType); res.end(Buffer.from('ID3-fake-audio'));
     });
@@ -396,6 +398,37 @@ describe('voice proxies', () => {
     ttsStatus = 200;
     expect(bad.status).toBe(502);
     expect(await bad.text()).not.toContain(KEY);
+  });
+  it('passes a narration speed to the voice server, and leaves it out at 1x', async () => {
+    const tts = (body: unknown) => api('/api/tts', { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });
+    expect((await tts({ text: 'Hi' })).status).toBe(200);
+    expect(seen.ttsBody).toEqual({ model: 'tts-1', input: 'Hi', voice: 'alloy', response_format: 'mp3' });
+    expect((await tts({ text: 'Hi', speed: 1.5 })).status).toBe(200);
+    expect(seen.ttsBody.speed).toBe(1.5);
+    expect((await tts({ text: 'Hi', speed: 1 })).status).toBe(200);
+    expect(seen.ttsBody).not.toHaveProperty('speed');
+    for (const bad of [0, 0.1, 4.5, 'fast', null, Number.MAX_VALUE]) expect((await tts({ text: 'Hi', speed: bad })).status).toBe(400);
+  });
+  it('tells the agent whether a natural voice is set up, and offers Kokoro only until the user says no', async () => {
+    const open = async (d: { port: number }) => (await (await fetch(`http://127.0.0.1:${d.port}/api/tools/board_open`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify({ board: 'v', open_browser: false }) })).json());
+    const ready = await open(daemon);
+    expect(ready.natural_voice).toBe(true);
+    expect(ready.voice_setup).toBeUndefined();
+    const home = mkdtempSync(join(tmpdir(), 'sb-voice-'));
+    const d = await startDaemon({ dataDir: home, port: 0, token: TOKEN, webRoot: web, voice: {}, platform: 'darwin', openBrowser: () => {} });
+    const offered = await open(d);
+    expect(offered.natural_voice).toBe(false);
+    expect(offered.voice_setup).toMatch(/Ask the user once/);
+    expect(offered.voice_setup).toContain('specboard voice kokoro setup --yes');
+    expect(offered.voice_setup).toContain('specboard voice kokoro decline');
+    writeFileSync(join(home, 'voice.json'), JSON.stringify({ kokoro: 'declined' }));
+    const declined = await open(d);
+    expect(declined.natural_voice).toBe(false);
+    expect(declined.voice_setup).toBeUndefined();
+    await d.close();
+    const win = await startDaemon({ dataDir: mkdtempSync(join(tmpdir(), 'sb-voice-')), port: 0, token: TOKEN, webRoot: web, voice: {}, platform: 'win32', openBrowser: () => {} });
+    expect((await open(win)).voice_setup).toBeUndefined(); // setup does not run there
+    await win.close();
   });
   it('reports 501 when voice is not configured', async () => {
     const d2 = await startDaemon({ dataDir: mkdtempSync(join(tmpdir(), 'sb-nv-')), port: 0, token: TOKEN, webRoot: web, voice: {} });

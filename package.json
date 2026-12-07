@@ -1,6 +1,6 @@
 {
   "name": "specboard",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Harness-agnostic live whiteboard + voice presenter for AI coding agents",
   "type": "module",

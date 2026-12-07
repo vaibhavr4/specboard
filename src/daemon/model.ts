@@ -3,7 +3,7 @@ import * as dagre from '@dagrejs/dagre';
 import {
   LIMITS, type Board, type EdgeModel, type NodeKind, type NodeModel, type Op, type SectionModel,
 } from '../shared/protocol.js';
-import { MAIN_SECTION, PAD, TITLE_H, edgeId, sectionFrame } from '../shared/graph.js';
+import { EDGE_FONT_SIZE, LINE_HEIGHT, MAIN_SECTION, NODE_FONT_SIZE, PAD, TEXT_PADDING, TITLE_H, edgeId, longestWord, sectionFrame, textWidth, wrappedLines } from '../shared/graph.js';
 
 export class OpError extends Error {}
 
@@ -16,12 +16,31 @@ export function newBoard(id: string, title = id): Board {
   return { id, title, rev: 0, sections: [], nodes: [], edges: [], script: [], log: [], nextLogId: 1 };
 }
 
-/** Node box size from label length (monospace-ish estimate; the page wraps text inside the box). */
+/**
+ * Node box size that holds its label, so the page never has to grow a box past its laid-out size (which made labels
+ * spill over neighbouring boxes and arrows). Measured with the page's font and wrapped the way Excalidraw wraps it.
+ * A box widens (up to a limit) rather than split a long word, and an ellipse gets the room its curved sides take away.
+ */
 export function sizeFor(label: string, kind: NodeKind): { w: number; h: number } {
-  const w = kind === 'note' ? 240 : 200;
-  const perLine = Math.floor((w - 24) / 9);
-  const lines = Math.max(1, Math.ceil(label.length / perLine));
-  return { w, h: Math.max(64, 36 + lines * 24) };
+  const ellipse = kind === 'actor';
+  // Excalidraw fits text in an ellipse's inscribed square: usable width is w / sqrt 2, minus padding.
+  const usable = (w: number) => (ellipse ? Math.round((w / 2) * Math.SQRT2) : w) - TEXT_PADDING * 2;
+  const base = kind === 'note' ? 240 : 200;
+  const max = ellipse ? 440 : 360;
+  let w = base;
+  const word = longestWord(label, NODE_FONT_SIZE);
+  while (w < max && usable(w) < word + 2) w += 20;
+  const lines = wrappedLines(label, NODE_FONT_SIZE, usable(w));
+  const textH = Math.ceil(lines * NODE_FONT_SIZE * LINE_HEIGHT) + TEXT_PADDING * 2;
+  const h = ellipse ? Math.round((textH / Math.SQRT2) * 2) + 8 : textH + 26;
+  return { w, h: Math.max(64, h) };
+}
+
+/** Space between columns of a section: long enough that each edge label fits on its arrow without covering the boxes. */
+function rankGap(labels: string[]): number {
+  // Excalidraw wraps an arrow label at 70% of the arrow's length (never under 11 em), centred on the arrow.
+  const widest = Math.max(0, ...labels.map((l) => Math.min(textWidth(l, EDGE_FONT_SIZE), 240)));
+  return Math.min(340, Math.max(GAP_X, Math.ceil(widest / 0.7) + 24));
 }
 
 export interface ApplyResult { board: Board; changed: string[]; removed: string[]; warnings: string[] }
@@ -251,9 +270,10 @@ function layoutSection(board: Board, secId: string): void {
   if (!todo.length) return;
 
   const g = new dagre.graphlib.Graph();
-  g.setGraph({ rankdir: 'LR', nodesep: GAP_Y, ranksep: GAP_X, marginx: 0, marginy: 0 });
-  g.setDefaultEdgeLabel(() => ({}));
   const inSec = new Set(nodes.map((n) => n.id));
+  const labels = board.edges.filter((e) => e.label && inSec.has(e.from) && inSec.has(e.to)).map((e) => e.label!);
+  g.setGraph({ rankdir: 'LR', nodesep: GAP_Y, ranksep: rankGap(labels), marginx: 0, marginy: 0 });
+  g.setDefaultEdgeLabel(() => ({}));
   for (const n of nodes) g.setNode(n.id, { width: n.w, height: n.h });
   for (const e of board.edges) if (inSec.has(e.from) && inSec.has(e.to)) g.setEdge(e.from, e.to);
   dagre.layout(g);

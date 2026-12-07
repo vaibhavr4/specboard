@@ -42,8 +42,15 @@ const wait = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) =>
   signal.addEventListener('abort', done, { once: true });
 });
 
-/** Estimated read time; also a watchdog so a silent/no-voice browser can never stall the presentation. */
+/** Estimated read time at 1x; also a watchdog so a silent/no-voice browser can never stall the presentation. */
 export const readMs = (s: string) => Math.max(1200, s.split(/\s+/).length * 330);
+
+/** Narration speeds offered in the page. 1 is the default. */
+export const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2] as const;
+export const speedLabel = (n: number) => `${n}x`;
+/** The current narration speed. A getter, so a change in the menu applies from the next sentence on. */
+export type Rate = () => number;
+const one: Rate = () => 1;
 
 async function bySentence(text: string, onSentence: (s: number, e: number) => void, signal: AbortSignal, one: (s: string, i: number, all: string[]) => Promise<void>): Promise<void> {
   const parts = splitSentences(text);
@@ -55,22 +62,24 @@ async function bySentence(text: string, onSentence: (s: number, e: number) => vo
   }
 }
 
-/** Captions only: advances at reading pace. Used when voice is off. */
-export const silentSpeaker: Speaker = {
-  speak: (text, onSentence, signal) => bySentence(text, onSentence, signal, (s) => wait(readMs(s) / 1.6, signal)),
-};
+/** Captions only: advances at reading pace (faster at a higher speed). Used when voice is off. */
+export function silentSpeaker(rate: Rate = one): Speaker {
+  return { speak: (text, onSentence, signal) => bySentence(text, onSentence, signal, (s) => wait(readMs(s) / 1.6 / rate(), signal)) };
+}
 
-export function browserSpeaker(rate = 1): Speaker {
+/** The browser's own voice. Web Speech takes the speed as the utterance's rate (1 = normal). */
+export function browserSpeaker(rate: Rate = one): Speaker {
   return {
     speak: (text, onSentence, signal) => bySentence(text, onSentence, signal, (s) => new Promise<void>((resolve) => {
       const synth = window.speechSynthesis;
-      if (!synth) return void wait(readMs(s) / 1.6, signal).then(resolve);
+      const r = rate();
+      if (!synth) return void wait(readMs(s) / 1.6 / r, signal).then(resolve);
       const u = new SpeechSynthesisUtterance(s);
-      u.rate = rate;
+      u.rate = r;
       let finished = false;
       const finish = () => { if (finished) return; finished = true; clearTimeout(watchdog); signal.removeEventListener('abort', onAbort); resolve(); };
       const onAbort = () => { synth.cancel(); finish(); };
-      const watchdog = setTimeout(() => { synth.cancel(); finish(); }, readMs(s) * 2 + 2000);
+      const watchdog = setTimeout(() => { synth.cancel(); finish(); }, (readMs(s) * 2) / Math.min(r, 1) + 2000); // never shorter than at 1x
       u.onend = finish;
       u.onerror = finish;
       signal.addEventListener('abort', onAbort, { once: true });
@@ -79,11 +88,16 @@ export function browserSpeaker(rate = 1): Speaker {
   };
 }
 
-/** TTS through the daemon's /api/tts proxy (e.g. Kokoro-FastAPI, OpenAI). Fetches one sentence ahead. */
-export function serverSpeaker(authFetch: AuthFetch): Speaker {
+/**
+ * TTS through the daemon's /api/tts proxy (e.g. Kokoro-FastAPI, OpenAI). Fetches one sentence ahead. The speed goes to the
+ * server, which speaks faster itself (Kokoro changes the pace in the model, so the pitch stays natural), rather than the
+ * page speeding up the audio. A sentence already fetched keeps the speed it was fetched at.
+ */
+export function serverSpeaker(authFetch: AuthFetch, rate: Rate = one): Speaker {
   const fetchAudio = async (s: string, signal: AbortSignal): Promise<string | null> => {
     try {
-      const r = await authFetch('/api/tts', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: s }), signal });
+      const speed = rate();
+      const r = await authFetch('/api/tts', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(speed === 1 ? { text: s } : { text: s, speed }), signal });
       return r.ok ? URL.createObjectURL(await r.blob()) : null;
     } catch { return null; }
   };
@@ -95,7 +109,7 @@ export function serverSpeaker(authFetch: AuthFetch): Speaker {
         urls.set(i, urls.get(i) ?? fetchAudio(s, signal));
         if (all[i + 1] !== undefined && !urls.has(i + 1)) urls.set(i + 1, fetchAudio(all[i + 1]!, signal));
         const url = await urls.get(i)!;
-        if (!url || signal.aborted) return void (await wait(url ? 0 : readMs(s) / 1.6, signal));
+        if (!url || signal.aborted) return void (await wait(url ? 0 : readMs(s) / 1.6 / rate(), signal));
         await new Promise<void>((resolve) => {
           const a = new Audio(url);
           const finish = () => { signal.removeEventListener('abort', onAbort); a.pause(); URL.revokeObjectURL(url); resolve(); };

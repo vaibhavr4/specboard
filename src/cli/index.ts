@@ -4,7 +4,7 @@ import { readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { callRemote, ensureDaemon, knownPort, launchUrl, verifiedHealth } from '../client/api.js';
-import { KOKORO, KokoroError, realDeps, savedKokoro, setupKokoro, startKokoro, statusKokoro, stopKokoro } from './kokoro.js';
+import { KOKORO, KokoroError, declineKokoro, realDeps, savedKokoro, setupKokoro, startKokoro, statusKokoro, stopKokoro } from './kokoro.js';
 import { dataDir } from '../daemon/config.js';
 import { loadToken } from '../daemon/security.js';
 import { GUIDE, TOOLS } from '../shared/tools.js';
@@ -21,6 +21,7 @@ const HELP = `specboard - live whiteboard + voice presenter for AI agents
   specboard voice kokoro setup            a natural local voice (Kokoro): installs it, starts it and turns it on.
                                           Options: --port 8880, --voice af_bella, --dir <existing checkout>, --yes, --star | --no-star
   specboard voice kokoro start|stop|status
+  specboard voice kokoro decline          the user does not want Kokoro: agents stop offering to install it
   specboard mcp                           run the MCP stdio server
   specboard guide                         print the agent usage guide
 `;
@@ -82,12 +83,13 @@ async function restartDaemon(): Promise<boolean> {
 
 async function voice(argv: string[]): Promise<void> {
   const [engine, sub, ...more] = argv;
-  if (engine !== 'kokoro' || !['setup', 'start', 'stop', 'status'].includes(sub ?? '')) { console.log(HELP); process.exitCode = 1; return; }
+  if (engine !== 'kokoro' || !['setup', 'start', 'stop', 'status', 'decline'].includes(sub ?? '')) { console.log(HELP); process.exitCode = 1; return; }
   const { values } = parseArgs({
     args: more,
     options: { dir: { type: 'string' }, port: { type: 'string' }, voice: { type: 'string' }, ref: { type: 'string' }, repo: { type: 'string' }, timeout: { type: 'string' }, yes: { type: 'boolean' }, star: { type: 'boolean' }, 'no-star': { type: 'boolean' } },
   });
   const home = dataDir();
+  if (sub === 'decline') { console.log(declineKokoro(home)); return; }
   const saved = savedKokoro(home);
   const port = values.port === undefined ? saved.port : Number(values.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new KokoroError(`invalid --port '${values.port}'`);

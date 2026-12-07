@@ -37,7 +37,20 @@ The first start downloads its packages and the model, which takes several minute
 specboard voice kokoro status       # is it running, and what voice.json says
 specboard voice kokoro stop         # stops a Kokoro that specboard started (never one started some other way)
 specboard voice kokoro start        # start it again, e.g. after a reboot
+specboard voice kokoro decline      # you don't want it: agents stop offering to install it
 ```
+
+## Narration speed
+
+The **speed** menu in the page header (0.75x, 1x, 1.25x, 1.5x, 1.75x, 2x; remembered per browser) sets how fast the presentation is narrated, including the agent's spoken replies:
+
+- **Server voice:** the speed goes to the voice server as the OpenAI audio API's `speed` field. Kokoro-FastAPI implements it in the model (its `/v1/audio/speech` request accepts `speed` from 0.25 to 4.0, and the Kokoro library's `KPipeline` takes a `speed` argument), so faster speech keeps a natural pitch rather than sounding sped up. OpenAI's TTS accepts the same field. At 1x the field is left out, so a server that does not know it sees the same request as before.
+- **Browser voice:** the utterance's `rate`.
+- **Captions only:** captions advance faster.
+
+The pause between steps shrinks with the speed too. A change applies from the next sentence (a sentence already fetched from the server keeps its speed).
+
+**Agents ask before installing it.** When no server voice is set up, `board_open` tells the agent (`voice_setup` in its result) that Kokoro is available, and the agent asks you once whether to install it. Say no and it runs `specboard voice kokoro decline`, which records that in `voice.json` so no agent asks again; `setup` clears it. If a setup was started but never finished (for example the agent's shell timed out during the first, long run), `board_open` says so and the agent runs setup again, which carries on where it stopped.
 
 If Kokoro is not running, the page falls back to timed captions; nothing breaks. Tested end to end on macOS on Apple Silicon. The Linux path (`start-cpu.sh`) is written but untested; on Windows run Kokoro-FastAPI with Docker and point the daemon at it as below.
 

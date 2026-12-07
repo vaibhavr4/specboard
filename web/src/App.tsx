@@ -12,7 +12,7 @@ import { Player } from './player';
 import { authFetch, Socket, type LinkStatus } from './net';
 import { SceneCache, isModelElement } from './render';
 import { applyPatch } from '@shared/patch';
-import { SpeechQueue, browserSpeaker, recorderAvailable, serverSpeaker, silentSpeaker, startRecorder, startWebSpeech, webSpeechAvailable, type Speaker } from './voice';
+import { SPEEDS, SpeechQueue, browserSpeaker, recorderAvailable, serverSpeaker, silentSpeaker, speedLabel, startRecorder, startWebSpeech, webSpeechAvailable, type Speaker } from './voice';
 
 type VoiceMode = 'server' | 'browser' | 'off';
 /** How long a pause ends dictation, and whether it then sends. "review" stops at the pause but leaves the text for you. */
@@ -20,6 +20,9 @@ const PAUSES = { quick: 1200, normal: 2000, patient: 3000, review: 2000 } as con
 type Pause = keyof typeof PAUSES;
 const pauseLabel: Record<Pause, string> = { quick: 'Send after 1.2 s pause', normal: 'Send after 2 s pause', patient: 'Send after 3 s pause', review: 'Review before sending' };
 const savedPause = (): Pause => { try { const v = localStorage.getItem('sb-pause'); return v && v in PAUSES ? (v as Pause) : 'normal'; } catch { return 'normal'; } };
+const savedSpeed = (): number => { try { const v = Number(localStorage.getItem('sb-speed')); return (SPEEDS as readonly number[]).includes(v) ? v : 1; } catch { return 1; } };
+/** Pause between steps at 1x; it shrinks with the speed so a fast presentation does not idle between steps. */
+const STEP_GAP = 350;
 const EMPTY: Playback = { stepId: null, status: 'idle' };
 const sameView = (a: View, b: View) => Math.abs(a.scrollX - b.scrollX) < 1 && Math.abs(a.scrollY - b.scrollY) < 1 && Math.abs(a.zoom - b.zoom) < 0.002;
 
@@ -37,14 +40,15 @@ export function App({ boardId }: { boardId: string }) {
   const [draft, setDraft] = useState('');
   const [mic, setMic] = useState<{ state: DictState; phase: Phase }>({ state: 'idle', phase: 'waiting' });
   const [pause, setPauseState] = useState<Pause>(savedPause);
+  const [speed, setSpeedState] = useState<number>(savedSpeed);
   const [review, setReview] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [follow, setFollow] = useState(true);
   const [waitingSince, setWaitingSince] = useState<number | null>(null);
 
   // Latest values for callbacks that outlive a render (player, socket, camera).
-  const live = useRef({ api, board, pb, follow, voiceMode, caps, pause, draft });
-  live.current = { api, board, pb, follow, voiceMode, caps, pause, draft };
+  const live = useRef({ api, board, pb, follow, voiceMode, caps, pause, draft, speed });
+  live.current = { api, board, pb, follow, voiceMode, caps, pause, draft, speed };
   const sock = useRef<Socket | null>(null);
   const selection = useRef<string[]>([]);
   const expectedView = useRef<View | null>(null);
@@ -59,11 +63,11 @@ export function App({ boardId }: { boardId: string }) {
   const userEpoch = useRef(0);
   /** The newest hush this page has heard; sent with every playback report so the server can tell stale ones apart. */
   const hushSeen = useRef(0);
-  const server = useMemo(() => serverSpeaker(authFetch), []);
-  const currentSpeaker = useCallback((): Speaker => {
-    const mode = live.current.voiceMode;
-    return mode === 'off' ? silentSpeaker : mode === 'server' ? server : browserSpeaker();
-  }, [server]);
+  const speakers = useMemo(() => {
+    const rate = () => live.current.speed;
+    return { server: serverSpeaker(authFetch, rate), browser: browserSpeaker(rate), off: silentSpeaker(rate) };
+  }, []);
+  const currentSpeaker = useCallback((): Speaker => speakers[live.current.voiceMode], [speakers]);
 
   const say = useCallback((text: string) => { setToast(text); setTimeout(() => setToast((t) => (t === text ? null : t)), 4500); }, []);
 
@@ -102,6 +106,7 @@ export function App({ boardId }: { boardId: string }) {
 
   // ------------------------------------------------------------------ player
   const player = useMemo(() => new Player({
+    get gap() { return STEP_GAP / live.current.speed; },
     steps: () => live.current.board?.script ?? [],
     speak: (text, onSentence, signal) => {
       return currentSpeaker().speak(text, (s, e) => { setSentence({ start: s, end: e }); onSentence(s, e); }, signal);
@@ -301,6 +306,7 @@ export function App({ boardId }: { boardId: string }) {
   ), [ask, say, adhoc, player]);
 
   const setPause = (p: Pause) => { setPauseState(p); try { localStorage.setItem('sb-pause', p); } catch { /* not persisted */ } };
+  const setSpeed = (n: number) => { setSpeedState(n); try { localStorage.setItem('sb-speed', String(n)); } catch { /* not persisted */ } };
   useEffect(() => {
     if (mic.state === 'idle') return;
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); dictation.cancel(); } };
@@ -362,6 +368,11 @@ export function App({ boardId }: { boardId: string }) {
               <option value="browser">Browser voice</option>
               {caps.tts && <option value="server">Server voice</option>}
               <option value="off">Captions only</option>
+            </select>
+          </label>
+          <label className="sel" title="Narration speed. With Server voice the server itself speaks faster, so the voice stays natural.">
+            <select value={speed} aria-label="Narration speed" onChange={(e) => setSpeed(Number(e.target.value))}>
+              {SPEEDS.map((n) => <option key={n} value={n}>{speedLabel(n)}</option>)}
             </select>
           </label>
           {micOk && (

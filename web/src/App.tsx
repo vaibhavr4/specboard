@@ -10,7 +10,8 @@ import { DEFAULTS, Dictation, NoSpeechInputError, type DictState, type Phase } f
 import { Overlay, type Mark } from './Overlay';
 import { Player } from './player';
 import { authFetch, Socket, type LinkStatus } from './net';
-import { buildElements, isModelElement } from './render';
+import { SceneCache, isModelElement } from './render';
+import { applyPatch } from '@shared/patch';
 import { SpeechQueue, browserSpeaker, recorderAvailable, serverSpeaker, silentSpeaker, startRecorder, startWebSpeech, webSpeechAvailable, type Speaker } from './voice';
 
 type VoiceMode = 'server' | 'browser' | 'off';
@@ -48,6 +49,8 @@ export function App({ boardId }: { boardId: string }) {
   const selection = useRef<string[]>([]);
   const expectedView = useRef<View | null>(null);
   const prevVisible = useRef<Set<string> | null>(null);
+  const boardSeq = useRef(-1); // number of the last board message applied; patches must follow it
+  const [scene] = useState(() => ({ current: new SceneCache() }));
   const markSeq = useRef(0);
   const adhoc = useMemo(() => new SpeechQueue(), []);
   const micBtn = useRef<HTMLButtonElement>(null);
@@ -139,7 +142,18 @@ export function App({ boardId }: { boardId: string }) {
   useEffect(() => {
     const onMsg = (m: ServerMsg) => {
       switch (m.t) {
+        case 'patch': {
+          const b = live.current.board;
+          if (!b || boardSeq.current < 0) break; // a resync is on its way: the full board replaces whatever arrives before it
+          if (m.seq !== boardSeq.current + 1) { boardSeq.current = -1; sock.current?.send({ t: 'resync' }); break; } // missed one: ask once for the whole board
+          boardSeq.current = m.seq;
+          const next = applyPatch(b, m.patch);
+          live.current.board = next;
+          setBoard(next);
+          break;
+        }
         case 'state': {
+          boardSeq.current = m.seq;
           live.current.board = m.board; // cues and the player may run before the next render: they must see this board
           setBoard(m.board);
           if (m.reset) {
@@ -201,8 +215,13 @@ export function App({ boardId }: { boardId: string }) {
   useEffect(() => {
     if (!api || !board) return;
     const visible = visibleIds(board, stepIndex);
-    const user = api.getSceneElements().filter((el) => !isModelElement(el as { id: string; containerId?: string | null }));
-    api.updateScene({ elements: [...buildElements(board, visible), ...user] as ExcalidrawElement[], captureUpdate: CaptureUpdateAction.NEVER });
+    const onCanvas = new Set(api.getSceneElements().map((el) => el.id));
+    if (!scene.current.allIn(onCanvas)) scene.current = new SceneCache(); // the user deleted or reset model elements: draw them all again
+    const els = scene.current.build(board, visible); // converts only what changed; null when nothing on the canvas did
+    if (els) {
+      const user = api.getSceneElements().filter((el) => !isModelElement(el as { id: string; containerId?: string | null }));
+      api.updateScene({ elements: [...els, ...user] as ExcalidrawElement[], captureUpdate: CaptureUpdateAction.NEVER });
+    }
 
     const prev = prevVisible.current;
     prevVisible.current = visible;

@@ -36,7 +36,7 @@
 1. User clicks the mic (or types). The page pauses the presenter and sends `{t:'event', event:{type:'question', text, via, stepId, selection}}` over the WebSocket.
 2. The hub validates and rate-limits it, logs it into the transcript, and pushes it to the event queue (and the webhook, if set).
 3. The agent receives it attached to its next tool result, from `board_events`, or via the webhook.
-4. It answers with `board_say` (spoken and logged), updates the board with `board_draw`, and optionally rewrites the remaining script with `board_present mode=replace_from`. Every change is broadcast; new nodes pulse and the camera follows unless the user has taken the camera.
+4. It answers with `board_say` (spoken and logged), updates the board with `board_draw`, and optionally rewrites the remaining script with `board_present mode=replace_from`. Every change is broadcast as a numbered patch of only what changed (`src/shared/patch.ts`); a page that misses one sends `{t:'resync'}` and gets the whole board. The page re-converts only the changed shapes, each changed arrow together with its end shapes so Excalidraw binds it, and then recomputes every shape's list of bound arrows (`SceneCache` in `web/src/render.ts`). New nodes pulse and the camera follows unless the user has taken the camera.
 
 ## Persistence
 

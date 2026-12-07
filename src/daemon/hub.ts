@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
+import { diffBoard } from '../shared/patch.js';
 import { ClientMsgSchema, Id, type Board, type ClientMsg, type Cue, type Playback, type ServerMsg, type UserEvent } from '../shared/protocol.js';
 import type { BoardStore } from './store.js';
 
@@ -24,9 +25,11 @@ export class Hub {
   private snapshots = new Map<string, (png: Buffer) => void>();
   private seq = 0;
   private closing = false;
+  /** Per board: the board as pages last received it (a copy: the store mutates its own), and that message's number. */
+  private sent = new Map<string, { board: Board; seq: number }>();
 
   constructor(private store: BoardStore, private onUserEvent: (board: string, ev: UserEvent) => void) {
-    store.on('change', (id: string, board: Board, playback: Playback, reset: boolean) => this.broadcast(id, { t: 'state', board, playback, reset }));
+    store.on('change', (id: string, board: Board, playback: Playback, reset: boolean) => this.changed(id, board, playback, reset));
   }
 
   /** Called by the HTTP server after Host/Origin/token checks. */
@@ -47,12 +50,31 @@ export class Hub {
       try { msg = ClientMsgSchema.parse(JSON.parse(data.toString())); } catch { return; }
       this.handle(client, msg);
     });
-    this.send(client, { t: 'state', board: this.store.open(board), playback: this.store.playback(board), reset: true });
+    this.sendState(client, true);
+  }
+
+  /** Send pages only what changed. A reset (a new script or undo of playback) still sends the whole board. */
+  private changed(id: string, board: Board, playback: Playback, reset: boolean): void {
+    const last = this.sent.get(id);
+    if (!this.viewers(id)) { this.sent.delete(id); return; } // nobody to send to: the next page gets the whole board anyway
+    const seq = (last?.seq ?? 0) + 1;
+    const msg: ServerMsg = last && !reset ? { t: 'patch', patch: diffBoard(last.board, board), playback, seq } : { t: 'state', board, playback, reset, seq };
+    this.sent.set(id, { board: structuredClone(board), seq });
+    this.broadcast(id, msg);
+  }
+
+  /** The whole board, numbered so the page can check that the patches that follow continue from it. */
+  private sendState(c: Client, reset: boolean): void {
+    const board = this.store.open(c.board);
+    let last = this.sent.get(c.board);
+    if (!last) this.sent.set(c.board, (last = { board: structuredClone(board), seq: 0 }));
+    this.send(c, { t: 'state', board, playback: this.store.playback(c.board), reset, seq: last.seq });
   }
 
   private detach(c: Client): void {
     const wasPresenting = this.speaker(c.board, true) === c; // its socket is already closing, so look at it too
     this.clients.delete(c);
+    if (!this.viewers(c.board)) this.sent.delete(c.board); // no copy kept for a board nobody watches
     // "playing" means someone is talking: when the presenting page goes away nobody is, so do not leave it stuck on playing.
     if (wasPresenting && !this.closing) { const pb = this.store.playback(c.board); if (pb.status === 'playing') this.store.setPlayback(c.board, { ...pb, status: 'paused' }); }
   }
@@ -69,6 +91,7 @@ export class Hub {
 
   private handle(c: Client, msg: ClientMsg): void {
     const id = c.board;
+    if (msg.t === 'resync') return this.sendState(c, false);
     if (msg.t === 'event') {
       const ev = msg.event;
       const took = this.claim(c); // asking, stopping or resuming means the user is working in this page

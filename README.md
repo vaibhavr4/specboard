@@ -102,7 +102,7 @@ Verified by automated tests and a real browser run: drawing and layout, progress
 
 ## Known limits and next steps
 
-- The page rebuilds the whole Excalidraw scene on every board or step change and every transcript line re-sends the board; both are fine at normal sizes and measurable at the documented limits (300 nodes / 600 edges). A transcript delta message and a per-revision element cache are the next optimisations.
+- Updates are deltas: after one full board, the daemon sends numbered patches holding only what changed (on a 60-node board, a transcript line is about 210 bytes instead of 17 KB), and the page re-converts only the changed shapes and their arrows. A page that misses a patch asks for the whole board again. A new script still sends the whole board once.
 - `web/src/App.tsx` mixes wiring, audio and scene sync through a ref mirror of state; the planned split moves board, playback and the player into one controller behind `useSyncExternalStore`.
 - Section frames can shift right as a unit when a neighbouring section grows; nodes you drag keep their place within their section.
 - The author email in git history is whatever your `git config user.email` is; use a GitHub noreply address before making a repository public.

@@ -1,5 +1,6 @@
 // Shared contract between the daemon, MCP server, CLI and browser page.
 // Keep this file dependency-light: it is imported by the web bundle too.
+import type { BoardPatch } from './patch.js';
 import { z } from 'zod';
 
 export const LIMITS = {
@@ -127,7 +128,9 @@ export type StoredEvent = UserEvent & { seq: number; ts: number };
 
 // --------------------------------------------------------- browser <-> daemon
 export type ServerMsg =
-  | { t: 'state'; board: Board; playback: Playback; reset?: boolean }
+  | { t: 'state'; board: Board; playback: Playback; reset?: boolean; seq: number }
+  /** What changed since message `seq - 1` (see shared/patch.ts). A page that missed one asks for `resync`. */
+  | { t: 'patch'; patch: BoardPatch; playback: Playback; seq: number }
   | { t: 'cues'; cues: Cue[] }
   | { t: 'say'; text: string; id: number }
   | { t: 'snapshot'; reqId: string }
@@ -152,6 +155,7 @@ export const ClientMsgSchema = z.discriminatedUnion('t', [
   }),
   /** Whether the page is on screen. Among pages the user has not acted in, a visible one presents rather than a background tab. */
   z.object({ t: z.literal('visible'), visible: z.boolean() }),
+  z.object({ t: z.literal('resync') }),
   z.object({ t: z.literal('moved'), moves: z.array(z.object({ id: z.string().max(130), x: Coord, y: Coord })).max(LIMITS.maxNodes) }),
 ]);
 export type ClientMsg = z.infer<typeof ClientMsgSchema>;

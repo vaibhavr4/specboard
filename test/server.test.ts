@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { healthProof } from '../src/daemon/security.js';
 import { startDaemon, type Daemon } from '../src/daemon/server.js';
+import { applyPatch } from '../src/shared/patch.js';
 
 const TOKEN = 'test-token-test-token-test-token-test-token';
 const KEY = 'SECRET-UPSTREAM-KEY';
@@ -239,7 +240,10 @@ describe('one page presents each board', () => {
     expect(count(b.msgs, 'say')).toBe(0);
     expect(b.msgs.filter((m) => m.t === 'cues').map((m) => m.cues)).toEqual([[{ cue: 'pulse', target: 'all' }]]); // visual only
     expect(a.msgs.filter((m) => m.t === 'cues').map((m) => m.cues.length)).toEqual([2, 1]); // everything, plus the autoplay
-    expect(b.msgs.some((m) => m.t === 'state' && m.board.log.some((l: any) => l.text === 'Hi'))).toBe(true); // the transcript still reaches it
+    expect(said.body).toBeTruthy();
+    const hiAt = b.msgs.findIndex((m) => m.t === 'patch' && m.patch.log?.add?.some((l: any) => l.text === 'Hi'));
+    expect(hiAt).toBeGreaterThan(-1); // the transcript still reaches it, as a patch carrying just that line
+    expect(Object.keys(b.msgs[hiAt].patch).sort()).toEqual(['log', 'nextLogId', 'rev']);
     a.ws.close(); b.ws.close();
   });
 
@@ -545,5 +549,54 @@ describe('hardening', () => {
     ttsType = 'audio/mpeg';
     expect(r.status).toBe(502);
     expect(await r.text()).not.toContain('ID3');
+  });
+});
+
+describe('board updates are sent as patches', () => {
+  const send = (ws: WebSocket, m: object) => ws.send(JSON.stringify(m));
+  /** The board as a page holds it: the last full state, with every later patch applied in order. */
+  const pageBoard = (msgs: any[]) => {
+    let board: any, seq = -1;
+    for (const m of msgs) {
+      if (m.t === 'state') { board = m.board; seq = m.seq; }
+      if (m.t === 'patch') { expect(m.seq).toBe(seq + 1); board = applyPatch(board, m.patch); seq = m.seq; }
+    }
+    return board;
+  };
+
+  it('keeps every page equal to the server board, with numbered patches after one full state', async () => {
+    const a = await connect('delta');
+    await until(() => a.msgs.some((m) => m.t === 'state'));
+    await tool('board_draw', { board: 'delta', ops: [{ op: 'section', id: 'api', title: 'API' }, { op: 'node', id: 'gw', label: 'Gateway', section: 'api' }, { op: 'node', id: 'db', label: 'DB', kind: 'store', section: 'api' }, { op: 'edge', from: 'gw', to: 'db' }] });
+    const b = await connect('delta'); // joins midway: its full state continues the numbering
+    await until(() => b.msgs.some((m) => m.t === 'state'));
+    await tool('board_say', { board: 'delta', text: 'One line' });
+    await tool('board_draw', { board: 'delta', ops: [{ op: 'update', id: 'gw', label: 'API gateway' }, { op: 'remove', id: 'db' }] });
+    await tool('board_draw', { board: 'delta', ops: [{ op: 'undo' }] });
+    await until(() => a.msgs.filter((m) => m.t === 'patch').length >= 4 && b.msgs.filter((m) => m.t === 'patch').length >= 3);
+    const server = { board: daemon.store.open('delta') };
+    for (const c of [a, b]) {
+      const page = pageBoard(c.msgs);
+      expect(page.nodes).toEqual(server.board.nodes);
+      expect(page.edges).toEqual(server.board.edges);
+      expect(page.sections).toEqual(server.board.sections);
+      expect(page.log).toEqual(server.board.log);
+      expect(c.msgs.filter((m) => m.t === 'state')).toHaveLength(1); // nothing re-sent the whole board
+    }
+    a.ws.close(); b.ws.close();
+  });
+
+  it('sends the whole board again to a page that asks to resync', async () => {
+    const a = await connect('resync');
+    await until(() => a.msgs.some((m) => m.t === 'state'));
+    await tool('board_draw', { board: 'resync', ops: [{ op: 'node', id: 'x', label: 'X' }] });
+    await until(() => a.msgs.some((m) => m.t === 'patch'));
+    send(a.ws, { t: 'resync' });
+    await until(() => a.msgs.filter((m) => m.t === 'state').length === 2);
+    const again = a.msgs.filter((m) => m.t === 'state')[1];
+    expect(again.board.nodes.map((n: any) => n.id)).toContain('x');
+    expect(again.seq).toBe(a.msgs.filter((m) => m.t === 'patch').at(-1).seq); // patches continue from it
+    expect(again.reset).toBe(false); // a resync never restarts playback
+    a.ws.close();
   });
 });

@@ -221,18 +221,22 @@ function isDescendant(board: Board, candidate: string, ancestor: string): boolea
 }
 
 /**
- * Anchor for a new section: right of everything so far, top-aligned; wraps to a new row when too wide.
+ * Anchor for a new section: right of the current row, top-aligned with it; wraps to a new row below everything when
+ * the row is full. The current row is the sections anchored at the same y as the most recently placed one. A row is
+ * identified by that anchor, which is set once and never follows a section's content: judging rows by the frames
+ * (which grow when nodes are added or dragged) let a grown first-row section count as part of a later row, and
+ * measuring every section instead made each one after the first wrap see the first row's full width and wrap again.
  * `skip` holds sections that are not placed yet (created by the same call), which must not count as "so far".
  */
 function nextSectionAnchor(board: Board, skip: ReadonlySet<string> = new Set()): { x: number; y: number } {
   const placed = board.sections.filter((s) => !skip.has(s.id));
   if (!placed.length) return { x: 0, y: 0 };
-  const frames = placed.map((s) => sectionFrame(board, s));
-  const right = Math.max(...frames.map((f) => f.x + f.w));
-  const bottom = Math.max(...frames.map((f) => f.y + f.h));
-  const top = Math.min(...frames.map((f) => f.y));
+  const last = placed[placed.length - 1]!;
+  const row = placed.filter((s) => Math.abs(s.y - last.y) < SECTION_GAP / 2);
+  const right = Math.max(...row.map((s) => { const f = sectionFrame(board, s); return f.x + f.w; }));
+  const bottom = Math.max(...placed.map((s) => { const f = sectionFrame(board, s); return f.y + f.h; }));
   if (right + SECTION_GAP > ROW_WRAP_X) return { x: 0, y: bottom + SECTION_GAP };
-  return { x: right + SECTION_GAP, y: top };
+  return { x: right + SECTION_GAP, y: last.y };
 }
 
 /**

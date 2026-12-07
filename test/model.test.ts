@@ -232,6 +232,50 @@ describe('several sections in one call', () => {
     for (let i = 0; i < frames.length; i++) for (let j = i + 1; j < frames.length; j++) expect(overlaps(frames[i]!, frames[j]!)).toBe(false);
   });
 
+  it('fills each row before starting the next, instead of one section per row after the first wrap', () => {
+    const many = Array.from({ length: 18 }, (_, i) => i).flatMap(chain);
+    const b = apply(newBoard('t'), many);
+    const frames = b.sections.map((s) => sectionFrame(b, s));
+    const rowTops = [...new Set(frames.map((f) => f.y))].sort((a, b) => a - b); // sections in one row share a top
+    const perRow = rowTops.map((t) => frames.filter((f) => f.y === t).length);
+    expect(perRow.length).toBeGreaterThan(1); // it did wrap
+    expect(perRow.slice(0, -1).every((n) => n === perRow[0] && n > 1)).toBe(true); // every row but the last is full: not one section per row
+    expect(perRow.at(-1)).toBeLessThanOrEqual(perRow[0]!);
+    expect(perRow.reduce((a, b) => a + b, 0)).toBe(18);
+    for (let i = 0; i < frames.length; i++) for (let j = i + 1; j < frames.length; j++) expect(overlaps(frames[i]!, frames[j]!)).toBe(false);
+    let step = newBoard('t'); for (let i = 0; i < 18; i++) step = apply(step, chain(i));
+    expect(nodePos(b)).toEqual(nodePos(step)); // and one call still equals one call at a time
+  });
+
+  it('keeps filling the current row after an earlier-row section grows down past it', () => {
+    const base = apply(newBoard('t'), [0, 1, 2, 3, 4, 5, 6, 7, 8].flatMap(chain)); // rows of 4, 4 and 1
+    const grown = apply(base, [0, 1, 2, 3, 4, 5, 6, 7].map((k): Op => ({ op: 'node', id: `extra${k}`, section: 's3', label: `Extra ${k}` }))); // the last section of row 1 grows tall
+    expect(sectionFrame(grown, grown.sections.find((x) => x.id === 's3')!).y + sectionFrame(grown, grown.sections.find((x) => x.id === 's3')!).h)
+      .toBeGreaterThan(grown.sections.find((x) => x.id === 's8')!.y); // it now reaches down into the row where s8 sits
+    const b = apply(grown, chain(9));
+    const s8 = b.sections.find((x) => x.id === 's8')!, s9 = b.sections.find((x) => x.id === 's9')!;
+    const f8 = sectionFrame(b, s8), f9 = sectionFrame(b, s9);
+    expect(s9.y).toBe(s8.y); // beside s8, not on a fresh row
+    expect(f9.x).toBe(f8.x + f8.w + 140);
+  });
+
+  it('wraps rows of mixed heights without losing track of the row', () => {
+    const fan = (i: number): Op[] => [
+      { op: 'section', id: `f${i}`, title: `Fan ${i}` },
+      { op: 'node', id: `f${i}r`, section: `f${i}`, label: 'Root' },
+      ...[0, 1, 2, 3].flatMap((j): Op[] => [{ op: 'node', id: `f${i}c${j}`, section: `f${i}`, label: `Child ${j}` }, { op: 'edge', from: `f${i}r`, to: `f${i}c${j}` }]),
+    ];
+    const ops = Array.from({ length: 16 }, (_, i) => (i % 2 ? fan(i) : chain(i))).flat();
+    const b = apply(newBoard('t'), ops);
+    const rows = [...new Set(b.sections.map((x) => x.y))].sort((p, q) => p - q);
+    const perRow = rows.map((y) => b.sections.filter((x) => x.y === y).length);
+    expect(perRow.length).toBeGreaterThan(1);
+    expect(perRow.slice(0, -1).every((n) => n > 1)).toBe(true);
+    expect(perRow.reduce((p, q) => p + q, 0)).toBe(16);
+    const frames = b.sections.map((x) => sectionFrame(b, x));
+    for (let i = 0; i < frames.length; i++) for (let j = i + 1; j < frames.length; j++) expect(overlaps(frames[i]!, frames[j]!)).toBe(false);
+  });
+
   it('copes with a section that is created and removed again in the same call', () => {
     const b = apply(newBoard('t'), [...chain(0), { op: 'section', id: 'gone', title: 'Gone' }, { op: 'remove', id: 'gone' }, ...chain(1)]);
     expect(b.sections.map((s) => s.id)).toEqual(['s0', 's1']);

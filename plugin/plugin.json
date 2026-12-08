@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "specboard",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "A live whiteboard your agent draws on and narrates while you watch, interrupt and ask questions. Optional natural local voice with Kokoro.",
   "author": {
     "name": "Vaibhav Rangarajan",

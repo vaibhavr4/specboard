@@ -14,7 +14,7 @@ Use the specboard MCP tools (`board_open`, `board_draw`, `board_present`, `board
 3. Draw one section per `board_draw` call where you can. It keeps each call small, and the board shows it as it arrives.
 4. Check the drawing with `board_snapshot` before you present (see "Layout that reads well").
 5. `board_present` a script: one step per idea, each with a short spoken line, what to reveal (`show`) and cues (`pulse`, `point` at a phrase, `focus`). Open each section with an example, as "Lead with examples" says.
-6. Listen with `board_events`; questions and suggestions also arrive attached to any tool result as `user_events`. Handle them as "When the user gives feedback" says.
+6. Listen with `board_events`; questions and suggestions also arrive attached to any tool result as `user_events`. Handle them as "When the user gives feedback" says, and hand edits sent with Send to agent as "When the user sends board edits" says.
 
 The user picks the narration speed (0.75x to 2x) in the page's header; you do not need to shorten lines for it.
 
@@ -61,5 +61,26 @@ Do it in this order:
 For a **question** (not a change), answer with `board_say` in 1 to 3 sentences, `point` or `pulse` at what you are talking about, and resume. If the answer needs more than that, it belongs on the board: add a `note` node or a small section, and narrate it.
 
 If the user pressed **Stop**, wait for their question before continuing.
+
+## When the user sends board edits
+
+The user can stop the presentation, change the board themselves (draw a box, draw an arrow, rename a box or an arrow by editing its text, delete something) and press **Send to agent**, with an optional note typed in the chat box. You receive a `user_events` entry with `type: "board_edits"`:
+
+```json
+{ "type": "board_edits", "note": "Rate limit before the gateway", "stepId": "s3",
+  "summary": "added 'Rate limiter'; connected rate-limiter:gw",
+  "added": [{ "id": "rate-limiter", "label": "Rate limiter", "kind": "default", "section": "api" }],
+  "connected": ["rate-limiter:gw"], "renamed": [], "removed": [] }
+```
+
+The edits are **already on the board**: added nodes got ids made from their labels and stay where the user drew them. Your job is to fold them into the design, not to apply them again.
+
+1. **Acknowledge in one short sentence** with `board_say`, naming what they changed: "Got it, a rate limiter in front of the gateway." Not a recap of every edit.
+2. **Edit the existing diagram in place** with `board_draw`. Give new nodes the right `kind`, `section` and `detail`, fix a label that is a sentence, add the edges the change implies, and update or remove what it replaces. Keep the ids the board gave them. Never redraw the section or draw a second copy, and never undo the user's edits unless they ask.
+3. **Do what the note says.** The note is their instruction. If the edits and the note disagree, or the intent is unclear, ask in one `board_say` and wait.
+4. **Rewrite the script from here** with `board_present` `mode: "replace_from"` from `stepId` (or the current step), starting with a step that `pulse`s what changed and says in a sentence what it means for the design. Then `board_cue {cue: "play"}`.
+5. **Update the spec file** if you are presenting from one, as "When the user gives feedback" says, and say which file you changed.
+
+**Keep the presentation in front.** The user is looking at the board, not at your terminal. Answer through `board_say` and the board, keep any text you write in the chat to a line, and go back to listening with `board_events`. `skipped` lists edits that no longer fit because the board changed meanwhile: mention them only if they matter.
 
 Keep spoken lines short and plain.

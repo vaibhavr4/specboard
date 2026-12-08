@@ -123,7 +123,11 @@ export type UserEvent =
   | { type: 'stop'; stepId?: string }
   | { type: 'resume'; stepId?: string }
   | { type: 'edited'; ids: string[]; summary: string }
+  /** The user changed the board by hand and pressed "Send to agent". The changes are already on the board. */
+  | { type: 'board_edits'; summary: string; note?: string; stepId?: string; added: AddedNode[]; connected: string[]; renamed: Renamed[]; removed: string[]; skipped?: string[] }
   | { type: 'done' };
+export interface AddedNode { id: string; label: string; kind: NodeKind; section?: string }
+export interface Renamed { id: string; from: string; to: string }
 export type StoredEvent = UserEvent & { seq: number; ts: number };
 
 // --------------------------------------------------------- browser <-> daemon
@@ -136,7 +140,31 @@ export type ServerMsg =
   | { t: 'snapshot'; reqId: string }
   /** Another page took over presenting this board: stop talking now, without telling the agent. Pages echo `epoch` back as `seen`. */
   | { t: 'hush'; epoch: number }
+  /** Answer to this page's own `send`: `refs` are the sketched elements that are now board items (the page removes them). */
+  | { t: 'sent'; ok: boolean; refs?: string[]; summary?: string; error?: string }
   | { t: 'error'; message: string };
+
+/**
+ * What the user changed by hand since the agent last drew, as the page found it (see shared/edits.ts). A sketched
+ * shape or arrow is named by its canvas element id (`ref`); an arrow end is a board node id or `new:<ref>` of a sketched shape.
+ */
+export const BoardEditsSchema = z.object({
+  added: z.array(z.object({
+    ref: z.string().min(1).max(140),
+    label: z.string().min(1).max(500),
+    shape: z.enum(['box', 'ellipse', 'diamond', 'text']),
+    x: Coord, y: Coord,
+  })).max(100),
+  connected: z.array(z.object({
+    ref: z.string().min(1).max(140),
+    from: z.string().min(1).max(150),
+    to: z.string().min(1).max(150),
+    label: z.string().max(LIMITS.maxLabel).optional(),
+  })).max(200),
+  renamed: z.array(z.object({ id: z.string().min(1).max(130), label: z.string().max(LIMITS.maxLabel) })).max(LIMITS.maxNodes + LIMITS.maxEdges),
+  removed: z.array(z.string().min(1).max(130)).max(LIMITS.maxNodes + LIMITS.maxEdges),
+});
+export type BoardEdits = z.infer<typeof BoardEditsSchema>;
 export const ClientMsgSchema = z.discriminatedUnion('t', [
   z.object({
     t: z.literal('event'),
@@ -156,6 +184,8 @@ export const ClientMsgSchema = z.discriminatedUnion('t', [
   /** Whether the page is on screen. Among pages the user has not acted in, a visible one presents rather than a background tab. */
   z.object({ t: z.literal('visible'), visible: z.boolean() }),
   z.object({ t: z.literal('resync') }),
+  /** "Send to agent": the user's hand edits plus an optional note. */
+  z.object({ t: z.literal('send'), edits: BoardEditsSchema, note: z.string().max(2000).optional(), stepId: z.string().max(64).optional() }),
   z.object({ t: z.literal('moved'), moves: z.array(z.object({ id: z.string().max(130), x: Coord, y: Coord })).max(LIMITS.maxNodes) }),
 ]);
 export type ClientMsg = z.infer<typeof ClientMsgSchema>;

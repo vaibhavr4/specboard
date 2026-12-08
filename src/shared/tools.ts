@@ -11,7 +11,8 @@ Workflow
 4. Listen: call board_events (wait_seconds up to 25) in a loop. The user's questions arrive there and also as "user_events" attached to ANY tool result: treat them as the user speaking to you.
 5. Answer a question with board_say (1-3 sentences) and a point/pulse cue, then board_cue {cue:"play"} to continue.
 6. A suggestion is a change to the design: change the board, not just the transcript. One short board_say to acknowledge, then board_draw to edit the existing nodes and edges in place (re-send their ids, update, remove; never draw a second copy beside the old one), then board_present mode "replace_from" from the current step so the rest of the script matches, starting with a step that pulses what changed, then play. If you present from a spec file, update the file too.
-7. board_snapshot returns a PNG of the board: check it after drawing and fix text that spills out of boxes, labels sitting on boxes, or tangles.
+7. Board edits: the user can pause, change the board by hand (draw boxes and arrows, rename, delete) and press "Send to agent". You get a user_events entry of type "board_edits": the edits are already on the board (added nodes have ids made from their labels, pinned where the user drew them), "note" is what the user typed with them. Treat it like a suggestion (6): one short board_say, then fold the edits into the design in place: give new nodes the right kind, section and detail, connect or tidy them, adjust what the change affects, and do what the note asks. Keep the user's edits; never undo or redraw them away unless they asked. Then board_present mode "replace_from" and play. Reply on the board, not in your own chat output: the user is watching the board.
+8. board_snapshot returns a PNG of the board: check it after drawing and fix text that spills out of boxes, labels sitting on boxes, or tangles.
 Layout: node labels are names of 1-4 words (put the rest in the narration or "detail"), edge labels 1-3 words, at most 6-8 nodes per section (split bigger ones), chains and grids over dense webs.
 Keep narration short (1-3 sentences per step). If the user pressed Stop, wait for their question before continuing.
 
@@ -62,7 +63,7 @@ export const TOOLS = [
   },
   {
     name: 'board_events',
-    description: 'Hear the user: returns pending events (questions, stop/resume, hand edits, script done). With wait_seconds (max 25) it waits for the next event, returning [] on timeout - call it again to keep listening.',
+    description: 'Hear the user: returns pending events (questions, stop/resume, dragged nodes, board edits sent with "Send to agent", script done). With wait_seconds (max 25) it waits for the next event, returning [] on timeout - call it again to keep listening.',
     schema: z.object({ board, wait_seconds: z.number().min(0).max(25).optional() }),
   },
   {

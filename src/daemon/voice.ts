@@ -1,6 +1,7 @@
 // Speech-to-text and text-to-speech proxies to OpenAI-compatible endpoints.
 // Upstream URLs and keys are never supplied by the browser. Keys come only from the daemon's environment; the URL, model
 // and voice of the text-to-speech server may also come from voice.json in the data directory (written by `specboard voice kokoro setup`).
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -123,6 +124,77 @@ export async function synthesize(cfg: VoiceConfig['tts'], text: string, speed = 
   const contentType = res.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? 'audio/mpeg';
   if (!contentType.startsWith('audio/')) throw new VoiceError(502, 'voice upstream returned a non-audio response');
   return { audio: await readCappedBuffer(res, LIMITS.maxAudioBytes), contentType };
+}
+
+export interface TtsAudio {
+  audio: Buffer;
+  contentType: string;
+}
+
+const DEFAULT_TTS_CACHE_BYTES = 32 * 1024 * 1024;
+
+/** Bounded content-addressed LRU TTS cache with in-flight singleflight promise deduplication. */
+export class TtsCache {
+  private entries = new Map<string, TtsAudio>();
+  readonly inflight = new Map<string, Promise<TtsAudio>>();
+  private bytes = 0;
+
+  constructor(private maxBytes = DEFAULT_TTS_CACHE_BYTES) {}
+
+  key(cfg: NonNullable<VoiceConfig['tts']>, text: string, speed: number): string {
+    return createHash('sha256').update(`${cfg.url}\0${cfg.model}\0${cfg.voice}\0${speed}\0${text}`).digest('hex');
+  }
+
+  get(k: string): TtsAudio | undefined {
+    const hit = this.entries.get(k);
+    if (!hit) return undefined;
+    this.entries.delete(k);
+    this.entries.set(k, hit);
+    return hit;
+  }
+
+  set(k: string, val: TtsAudio): void {
+    const size = val.audio.byteLength;
+    if (size > this.maxBytes) return;
+    const prev = this.entries.get(k);
+    if (prev) { this.bytes -= prev.audio.byteLength; this.entries.delete(k); }
+    while (this.bytes + size > this.maxBytes && this.entries.size > 0) {
+      const oldestKey = this.entries.keys().next().value!;
+      this.bytes -= this.entries.get(oldestKey)!.audio.byteLength;
+      this.entries.delete(oldestKey);
+    }
+    this.entries.set(k, val);
+    this.bytes += size;
+  }
+
+  get size(): number { return this.entries.size; }
+  get byteSize(): number { return this.bytes; }
+}
+
+/** Synthesize speech with content-addressed caching + singleflight deduplication; errors are never cached. */
+export async function synthesizeCached(
+  cache: TtsCache,
+  cfg: VoiceConfig['tts'],
+  text: string,
+  speed = 1,
+): Promise<TtsAudio & { cached: boolean }> {
+  if (!cfg) throw new VoiceError(501, 'server text-to-speech is not configured (set SPECBOARD_TTS_URL)');
+  if (!text || text.length > LIMITS.maxTtsChars) throw new VoiceError(400, `text must be 1-${LIMITS.maxTtsChars} characters`);
+  if (!Number.isFinite(speed) || speed < SPEED.min || speed > SPEED.max) throw new VoiceError(400, `speed must be ${SPEED.min}-${SPEED.max}`);
+  const k = cache.key(cfg, text, speed);
+  const hit = cache.get(k);
+  if (hit) return { ...hit, cached: true };
+  const pending = cache.inflight.get(k);
+  if (pending) return { ...(await pending), cached: true };
+  const p = synthesize(cfg, text, speed);
+  cache.inflight.set(k, p);
+  try {
+    const res = await p;
+    cache.set(k, res);
+    return { ...res, cached: false };
+  } finally {
+    cache.inflight.delete(k);
+  }
 }
 
 async function upstream(url: string, init: RequestInit, key?: string): Promise<Response> {

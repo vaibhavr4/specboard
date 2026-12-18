@@ -427,25 +427,29 @@ describe('voice proxies', () => {
     const big = Buffer.alloc(10 * 1024 * 1024 + 1);
     expect((await api('/api/stt', { method: 'POST', body: big, headers: { 'content-type': 'audio/webm' } })).status).toBe(413);
   });
-  it('synthesizes speech and hides upstream error details', async () => {
+  it('synthesizes speech, caches repeated lines, and hides upstream error details', async () => {
     const ok = await api('/api/tts', { method: 'POST', body: JSON.stringify({ text: 'Hi' }), headers: { 'content-type': 'application/json' } });
     expect(ok.headers.get('content-type')).toBe('audio/mpeg');
     expect((await ok.arrayBuffer()).byteLength).toBe(14);
+    // Repeated identical request hits TtsCache without re-calling upstream
+    const hit = await api('/api/tts', { method: 'POST', body: JSON.stringify({ text: 'Hi' }), headers: { 'content-type': 'application/json' } });
+    expect(hit.status).toBe(200);
+    expect(hit.headers.get('cache-control')).toBe('private, max-age=3600');
     expect((await api('/api/tts', { method: 'POST', body: JSON.stringify({ text: '' }) })).status).toBe(400);
     expect((await api('/api/tts', { method: 'POST', body: JSON.stringify({ text: 'x'.repeat(2001) }) })).status).toBe(400);
     ttsStatus = 500;
-    const bad = await api('/api/tts', { method: 'POST', body: JSON.stringify({ text: 'Hi' }) });
+    const bad = await api('/api/tts', { method: 'POST', body: JSON.stringify({ text: 'Hi-err' }) });
     ttsStatus = 200;
     expect(bad.status).toBe(502);
     expect(await bad.text()).not.toContain(KEY);
   });
   it('passes a narration speed to the voice server, and leaves it out at 1x', async () => {
     const tts = (body: unknown) => api('/api/tts', { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });
-    expect((await tts({ text: 'Hi' })).status).toBe(200);
-    expect(seen.ttsBody).toEqual({ model: 'tts-1', input: 'Hi', voice: 'alloy', response_format: 'mp3' });
-    expect((await tts({ text: 'Hi', speed: 1.5 })).status).toBe(200);
+    expect((await tts({ text: 'Speed-default' })).status).toBe(200);
+    expect(seen.ttsBody).toEqual({ model: 'tts-1', input: 'Speed-default', voice: 'alloy', response_format: 'mp3' });
+    expect((await tts({ text: 'Speed-fast', speed: 1.5 })).status).toBe(200);
     expect(seen.ttsBody.speed).toBe(1.5);
-    expect((await tts({ text: 'Hi', speed: 1 })).status).toBe(200);
+    expect((await tts({ text: 'Speed-one', speed: 1 })).status).toBe(200);
     expect(seen.ttsBody).not.toHaveProperty('speed');
     for (const bad of [0, 0.1, 4.5, 'fast', null, Number.MAX_VALUE]) expect((await tts({ text: 'Hi', speed: bad })).status).toBe(400);
   });
@@ -544,14 +548,27 @@ describe('hardening', () => {
     expect((await (await fetch(`${base}/api/health?nonce=nothex`)).json()).proof).toBeUndefined();
   });
 
-  it('trades a single-use launch code for the token, only for same-origin pages', async () => {
+  it('trades a single-use launch code for a scoped HttpOnly Host cookie (never leaking the master token)', async () => {
     const { code } = await (await api('/api/launch', { method: 'POST' })).json();
     const exchange = (c: unknown, headers: Record<string, string> = {}) => fetch(`${base}/api/session`, { method: 'POST', body: JSON.stringify({ code: c }), headers: { 'content-type': 'application/json', ...headers } });
     expect((await fetch(`${base}/api/launch`, { method: 'POST' })).status).toBe(401); // minting needs the token
     expect((await exchange(code, { origin: 'https://evil.example' })).status).toBe(403);
     const ok = await exchange(code, { origin: base });
     expect(ok.status).toBe(200);
-    expect((await ok.json()).token).toBe(TOKEN);
+    const body = await ok.json();
+    expect(body).toMatchObject({ ok: true, role: 'host' });
+    expect(typeof body.csrfToken).toBe('string');
+    expect(body.csrfToken.length).toBeGreaterThanOrEqual(16);
+    expect(JSON.stringify(body)).not.toContain(TOKEN);
+    const setCookie = ok.headers.get('set-cookie') ?? '';
+    expect(setCookie).toContain('sb_host_sid=');
+    expect(setCookie).toContain('HttpOnly');
+    expect(setCookie).toContain('SameSite=Strict');
+    const cookie = setCookie.split(';')[0]!;
+    // Host cookie works on browser UI endpoints but is explicitly forbidden on agent tool/launch endpoints
+    expect((await fetch(`${base}/api/config`, { headers: { cookie } })).status).toBe(200);
+    expect((await fetch(`${base}/api/tools/board_get`, { method: 'POST', headers: { cookie, 'content-type': 'application/json', 'x-specboard-req': '1' }, body: '{}' })).status).toBe(403);
+    expect((await fetch(`${base}/api/launch`, { method: 'POST', headers: { cookie, 'x-specboard-req': '1' } })).status).toBe(403);
     expect((await exchange(code)).status).toBe(401); // already used
     for (const bad of ['', 'nope', null, 42, { a: 1 }]) expect((await exchange(bad)).status).toBe(401);
   });
@@ -618,7 +635,7 @@ describe('hardening', () => {
 
   it('does not relay a non-audio upstream response as speech', async () => {
     ttsType = 'text/html';
-    const r = await api('/api/tts', { method: 'POST', body: JSON.stringify({ text: 'Hi' }) });
+    const r = await api('/api/tts', { method: 'POST', body: JSON.stringify({ text: 'Hi-html' }) });
     ttsType = 'audio/mpeg';
     expect(r.status).toBe(502);
     expect(await r.text()).not.toContain('ID3');

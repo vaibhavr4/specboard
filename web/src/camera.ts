@@ -14,8 +14,13 @@ export class Camera {
   private raf = 0;
   constructor(private get: () => View, private set: (v: View) => void) {}
 
-  to(target: View, ms = 700): void {
+  cancel(): void {
     cancelAnimationFrame(this.raf);
+    this.raf = 0;
+  }
+
+  to(target: View, ms = 700): void {
+    this.cancel();
     const from = this.get();
     const t0 = performance.now();
     const step = (now: number) => {
@@ -24,6 +29,7 @@ export class Camera {
       const z = from.zoom + (target.zoom - from.zoom) * e;
       this.set({ zoom: z, scrollX: from.scrollX + (target.scrollX - from.scrollX) * e, scrollY: from.scrollY + (target.scrollY - from.scrollY) * e });
       if (k < 1) this.raf = requestAnimationFrame(step);
+      else this.raf = 0;
     };
     this.raf = requestAnimationFrame(step);
   }

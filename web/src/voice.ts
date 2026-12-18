@@ -1,6 +1,9 @@
 // Speech output (TTS) and input (STT) adapters. Browser-native by default; server proxies when configured.
+import { SPEEDS, readMs, speedLabel, splitSentences, type SentenceSpan } from '@shared/speech';
 import type { EngineHandlers, Listener } from './dictation';
 import { Vad, rms } from './vad';
+
+export { SPEEDS, readMs, speedLabel, splitSentences, type SentenceSpan };
 
 export interface Speaker {
   speak(text: string, onSentence: (start: number, end: number) => void, signal: AbortSignal): Promise<void>;
@@ -26,28 +29,12 @@ export class SpeechQueue {
 }
 export type AuthFetch = (path: string, init?: RequestInit) => Promise<Response>;
 
-export function splitSentences(text: string): { text: string; start: number; end: number }[] {
-  const out: { text: string; start: number; end: number }[] = [];
-  const re = /[^.!?\n]+(?:[.!?]+["')\]]*|\n|$)\s*/g;
-  for (let m = re.exec(text); m; m = re.exec(text)) {
-    if (m[0].trim()) out.push({ text: m[0].trim(), start: m.index, end: m.index + m[0].length });
-    if (m[0].length === 0) re.lastIndex++;
-  }
-  return out;
-}
-
 const wait = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) => {
   const t = setTimeout(done, ms);
   function done() { clearTimeout(t); signal.removeEventListener('abort', done); resolve(); }
   signal.addEventListener('abort', done, { once: true });
 });
 
-/** Estimated read time at 1x; also a watchdog so a silent/no-voice browser can never stall the presentation. */
-export const readMs = (s: string) => Math.max(1200, s.split(/\s+/).length * 330);
-
-/** Narration speeds offered in the page. 1 is the default. */
-export const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2] as const;
-export const speedLabel = (n: number) => `${n}x`;
 /** The current narration speed. A getter, so a change in the menu applies from the next sentence on. */
 export type Rate = () => number;
 const one: Rate = () => 1;

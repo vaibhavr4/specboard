@@ -13,13 +13,14 @@
     "specboard-mcp": "dist/mcp/server.js"
   },
   "scripts": {
-    "build": "npm run build:server && npm run build:web",
+    "build": "npm run build:server && npm run build:web && npm run build:relay",
     "build:server": "tsc -p tsconfig.json",
     "build:web": "vite build --config web/vite.config.ts",
+    "build:relay": "tsc -p packages/relay/tsconfig.json",
     "start": "node dist/cli/index.js daemon start --foreground",
     "dev:web": "vite --config web/vite.config.ts",
     "test": "vitest run",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p web/tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p web/tsconfig.json --noEmit && tsc -p packages/relay/tsconfig.json --noEmit"
   },
   "dependencies": {
     "@dagrejs/dagre": "^3.1.4",

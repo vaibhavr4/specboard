@@ -75,28 +75,57 @@ const refused = (e: unknown) => (e as { cause?: { code?: string } })?.cause?.cod
 
 export interface CallOptions { signal?: AbortSignal; /** false: do not consume the user's pending events (for helpers that discard them) */ events?: boolean }
 
-async function post(r: Remote, path: string, body: unknown, opts: CallOptions): Promise<Response> {
-  return fetch(`${r.base}${path}`, {
-    method: 'POST',
-    headers: { authorization: `Bearer ${r.token}`, 'content-type': 'application/json', ...(opts.events === false ? { 'x-specboard-events': 'none' } : {}) },
-    body: JSON.stringify(body ?? {}),
-    signal: opts.signal,
-  });
+async function request(
+  r: Remote,
+  method: 'GET' | 'POST' | 'DELETE',
+  path: string,
+  body: unknown,
+  opts: CallOptions,
+): Promise<Response> {
+  const headers: Record<string, string> = {
+    authorization: `Bearer ${r.token}`,
+    ...(opts.events === false ? { 'x-specboard-events': 'none' } : {}),
+  };
+  const init: RequestInit = { method, headers, signal: opts.signal };
+  if (method === 'POST' || body !== undefined) {
+    headers['content-type'] = 'application/json';
+    init.body = JSON.stringify(body ?? {});
+  }
+  return fetch(`${r.base}${path}`, init);
 }
 
-/** POST to the daemon, reusing the verified connection and reconnecting once if the daemon went away. */
-async function send(path: string, body: unknown, opts: CallOptions): Promise<Record<string, any>> {
+/** Send an authenticated JSON request to the daemon, reusing the verified connection and reconnecting once if the daemon went away. */
+async function sendMethod(
+  method: 'GET' | 'POST' | 'DELETE',
+  path: string,
+  body: unknown,
+  opts: CallOptions,
+): Promise<Record<string, any>> {
   let res: Response;
   try {
-    res = await post(cached ?? (await ensureDaemon()), path, body, opts);
+    res = await request(cached ?? (await ensureDaemon()), method, path, body, opts);
   } catch (e) {
     if (!refused(e)) throw e; // only a refused connection is safe to retry: the request never reached a daemon
     cached = undefined;
-    res = await post(await ensureDaemon(), path, body, opts);
+    res = await request(await ensureDaemon(), method, path, body, opts);
   }
   const json = (await res.json()) as Record<string, any>;
   if (!res.ok || json.ok === false) throw new ToolCallError(json.error ?? `HTTP ${res.status}`);
   return json;
+}
+
+/** POST to the daemon, reusing the verified connection and reconnecting once if the daemon went away. */
+async function send(path: string, body: unknown, opts: CallOptions): Promise<Record<string, any>> {
+  return sendMethod('POST', path, body, opts);
+}
+
+/** Call a room management endpoint on the local daemon (Bearer token authenticated, never exposed as an LLM tool). */
+export async function roomRequest(
+  method: 'GET' | 'POST' | 'DELETE',
+  path: string,
+  body?: unknown,
+): Promise<Record<string, any>> {
+  return sendMethod(method, path, body, {});
 }
 
 export const callRemote = (name: string, args: unknown, opts: CallOptions = {}) => send(`/api/tools/${name}`, args, opts);

@@ -1,11 +1,17 @@
 // Pure board model: apply operations atomically, with stable incremental layout.
 import * as dagre from '@dagrejs/dagre';
 import {
-  LIMITS, type Board, type EdgeModel, type NodeKind, type NodeModel, type Op, type SectionModel,
+  LIMITS, type ActorRef, type Board, type EdgeModel, type NodeKind, type NodeModel, type Op, type Origin, type SectionModel,
 } from '../shared/protocol.js';
 import { EDGE_FONT_SIZE, LINE_HEIGHT, MAIN_SECTION, NODE_FONT_SIZE, PAD, TEXT_PADDING, TITLE_H, edgeId, longestWord, sectionFrame, textWidth, wrappedLines } from '../shared/graph.js';
 
 export class OpError extends Error {}
+
+/** Sticky provenance origin for an actor: undefined = agent, trusted_host = host, everyone else = remote. */
+export function originFor(actor?: ActorRef): Origin {
+  if (!actor) return 'agent';
+  return actor.trustTier === 'trusted_host' ? 'host' : 'remote';
+}
 
 const GAP_X = 100;
 const GAP_Y = 40;
@@ -45,9 +51,11 @@ function rankGap(labels: string[]): number {
 
 export interface ApplyResult { board: Board; changed: string[]; removed: string[]; warnings: string[] }
 
-export function applyOps(input: Board, ops: Op[]): ApplyResult {
+export function applyOps(input: Board, ops: Op[], actor?: ActorRef): ApplyResult {
   if (ops.length > LIMITS.maxOps) throw new OpError(`too many ops (${ops.length} > ${LIMITS.maxOps})`);
   const board = structuredClone(input);
+  const nextRev = input.rev + 1;
+  const actorOrigin = originFor(actor);
   const changed = new Set<string>();
   const removed = new Set<string>();
   const warnings: string[] = [];
@@ -108,20 +116,27 @@ export function applyOps(input: Board, ops: Op[]): ApplyResult {
       case 'node': {
         if ((op.x === undefined) !== (op.y === undefined)) throw new OpError('give both x and y, or neither');
         let n = nodeOf(op.id);
+        const isNew = !n;
         const sec = ensureSection(op.section ?? n?.section ?? MAIN_SECTION); // re-sending an id without `section` keeps it where it is
         if (!n) {
           if (taken(op.id)) throw new OpError(`id '${op.id}' is already used by a section or edge`);
           if (board.nodes.length >= LIMITS.maxNodes) throw new OpError(`too many nodes (max ${LIMITS.maxNodes})`);
-          n = { id: op.id, label: op.label, kind: op.kind ?? 'default', section: sec.id, ...sizeFor(op.label, op.kind ?? 'default') };
+          n = { id: op.id, label: op.label, kind: op.kind ?? 'default', section: sec.id, ...sizeFor(op.label, op.kind ?? 'default'), labelOrigin: actorOrigin };
           board.nodes.push(n);
         } else {
           if (n.section !== sec.id) { n.section = sec.id; n.x = undefined; n.y = undefined; }
+          if (n.label !== op.label || n.labelOrigin === undefined) n.labelOrigin = actorOrigin;
           n.label = op.label;
           if (op.kind) n.kind = op.kind;
           Object.assign(n, sizeFor(n.label, n.kind));
         }
-        if (op.detail !== undefined) n.detail = op.detail;
+        if (op.detail !== undefined) {
+          if (isNew || n.detail !== op.detail || n.detailOrigin === undefined) n.detailOrigin = actorOrigin;
+          n.detail = op.detail;
+        }
         if (op.x !== undefined && op.y !== undefined) { n.x = op.x; n.y = op.y; }
+        n.updatedAtRev = nextRev;
+        if (actor) n.updatedBy = actor;
         touchedSections.add(sec.id);
         changed.add(op.id);
         break;
@@ -132,14 +147,20 @@ export function applyOps(input: Board, ops: Op[]): ApplyResult {
         if (op.from === op.to) throw new OpError('self-edges are not supported');
         const id = edgeId(op);
         let e = edgeOf(id);
+        const isNew = !e;
         if (!e) {
           if (board.edges.length >= LIMITS.maxEdges) throw new OpError(`too many edges (max ${LIMITS.maxEdges})`);
           if (taken(id)) throw new OpError(`id '${id}' is already used`);
           e = { id, from: op.from, to: op.to } satisfies EdgeModel;
           board.edges.push(e);
         }
-        if (op.label !== undefined) e.label = op.label;
+        if (op.label !== undefined) {
+          if (isNew || e.label !== op.label || e.labelOrigin === undefined) e.labelOrigin = actorOrigin;
+          e.label = op.label;
+        }
         if (op.dashed !== undefined) e.dashed = op.dashed;
+        e.updatedAtRev = nextRev;
+        if (actor) e.updatedBy = actor;
         touchedSections.add(nodeOf(op.from)!.section!);
         changed.add(id);
         break;
@@ -147,21 +168,48 @@ export function applyOps(input: Board, ops: Op[]): ApplyResult {
       case 'update': {
         const n = nodeOf(op.id), s = sectionOf(op.id), e = edgeOf(op.id);
         if (n) {
-          if (op.label) n.label = op.label;
-          if (op.kind) n.kind = op.kind;
-          if (op.detail !== undefined) n.detail = op.detail;
-          if (op.section && op.section !== n.section) { n.section = ensureSection(op.section).id; n.x = undefined; n.y = undefined; touchedSections.add(n.section); }
+          let propChanged = false;
+          if (op.label !== undefined) {
+            if (n.label !== op.label || n.labelOrigin === undefined) n.labelOrigin = actorOrigin;
+            n.label = op.label;
+            propChanged = true;
+          }
+          if (op.kind !== undefined) { n.kind = op.kind; propChanged = true; }
+          if (op.detail !== undefined) {
+            if (n.detail !== op.detail || n.detailOrigin === undefined) n.detailOrigin = actorOrigin;
+            n.detail = op.detail;
+            propChanged = true;
+          }
+          if (op.section && op.section !== n.section) {
+            n.section = ensureSection(op.section).id;
+            n.x = undefined; n.y = undefined;
+            touchedSections.add(n.section);
+            propChanged = true;
+          }
           if ((op.x === undefined) !== (op.y === undefined)) throw new OpError('give both x and y, or neither');
           if (op.x !== undefined && op.y !== undefined) { n.x = op.x; n.y = op.y; }
           if (op.label || op.kind) Object.assign(n, sizeFor(n.label, n.kind));
           if (op.title || op.dashed !== undefined) warnings.push(`'${op.id}' is a node: title/dashed ignored`);
+          if (propChanged) {
+            n.updatedAtRev = nextRev;
+            if (actor) n.updatedBy = actor;
+          }
           touchedSections.add(n.section!);
         } else if (s) {
           if (op.title) s.title = op.title;
           if (op.label || op.kind || op.detail !== undefined || op.dashed !== undefined) warnings.push(`'${op.id}' is a section: only title applies`);
         } else if (e) {
-          if (op.label !== undefined) e.label = op.label;
-          if (op.dashed !== undefined) e.dashed = op.dashed;
+          let propChanged = false;
+          if (op.label !== undefined) {
+            if (e.label !== op.label || e.labelOrigin === undefined) e.labelOrigin = actorOrigin;
+            e.label = op.label;
+            propChanged = true;
+          }
+          if (op.dashed !== undefined) { e.dashed = op.dashed; propChanged = true; }
+          if (propChanged) {
+            e.updatedAtRev = nextRev;
+            if (actor) e.updatedBy = actor;
+          }
         } else {
           throw new OpError(`unknown id '${op.id}'`);
         }
@@ -224,7 +272,7 @@ export function applyOps(input: Board, ops: Op[]): ApplyResult {
   for (const r of removed) {
     for (const st of board.script) if (st.show?.includes(r)) warnings.push(`step '${st.id}' still lists removed '${r}' in show`);
   }
-  board.rev = input.rev + 1;
+  board.rev = nextRev;
   return { board, changed: [...changed], removed: [...removed], warnings };
 }
 

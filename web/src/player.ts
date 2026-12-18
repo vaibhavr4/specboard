@@ -9,6 +9,8 @@ export interface PlayerDeps {
   enter(index: number, step: Step): void;
   cue(cue: Cue): void;
   report(pb: Playback, entry?: { stepId: string; text: string }): void;
+  /** Optional hook emitted when each sentence starts, so a live presenter can broadcast lightweight stage beats. */
+  onSentence?: (stepId: string, stepIndex: number, start: number, end: number) => void;
   /** Pause between steps in ms. */
   gap?: number;
 }
@@ -107,6 +109,8 @@ export class Player {
       const fired = new Set<Cue>();
       const ac = (this.ac = new AbortController());
       await this.deps.speak(step.say, (s, e) => {
+        if (run !== this.run) return;
+        this.deps.onSentence?.(step.id, i, s, e);
         for (const c of timed) {
           if (fired.has(c)) continue;
           const at = step.say.toLowerCase().indexOf(c.at.toLowerCase());

@@ -1,6 +1,7 @@
 node_modules/
 dist/
 web/dist/
+packages/relay/dist/
 .env
 .env.*
 !.env.example

@@ -2,24 +2,30 @@
 import { EventEmitter } from 'node:events';
 import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { Id, LIMITS, type Board, type LogEntry, type Op, type Playback, type Step } from '../shared/protocol.js';
+import { Id, LIMITS, type ActorRef, type Board, type LogEntry, type Op, type Playback, type Step } from '../shared/protocol.js';
 import { resolveRefs } from '../shared/graph.js';
-import { OpError, applyOps, newBoard, type ApplyResult } from './model.js';
+import { OpError, applyOps, newBoard, originFor, type ApplyResult } from './model.js';
 
 export type ScriptMode = 'replace' | 'append' | 'replace_from';
+export const MAX_OPEN_BOARDS = 32;
 
-/** What `undo` restores: the drawing only. The script, transcript and playback are separate concerns. */
-type Drawing = Pick<Board, 'sections' | 'nodes' | 'edges'>;
+/** What `undo` restores: the drawing, plus `script` when the undone op included `clear`. */
+type Drawing = Pick<Board, 'sections' | 'nodes' | 'edges'> & { script?: Step[] };
 interface Entry { board: Board; history: Drawing[]; playback: Playback; timer?: NodeJS.Timeout }
 
 export class BoardStore extends EventEmitter {
   private entries = new Map<string, Entry>();
   private boardsDir: string;
 
-  constructor(dataDir: string) {
+  constructor(dataDir: string, private isActive?: (boardId: string) => boolean) {
     super();
     this.boardsDir = resolve(dataDir, 'boards');
     mkdirSync(this.boardsDir, { recursive: true, mode: 0o700 });
+  }
+
+  /** Register a predicate for boards with active viewers or shared rooms so LRU eviction skips them. */
+  setActivityCheck(fn: (boardId: string) => boolean): void {
+    this.isActive = fn;
   }
 
   static validId(id: string): string {
@@ -59,23 +65,58 @@ export class BoardStore extends EventEmitter {
 
   private entry(id: string, title?: string): Entry {
     let e = this.entries.get(id);
-    if (e) return e;
+    if (e) {
+      // Refresh LRU order.
+      this.entries.delete(id);
+      this.entries.set(id, e);
+      return e;
+    }
+    this.evictIfNeeded();
     e = { board: this.load(id) ?? newBoard(id, title ?? id), history: [], playback: { stepId: null, status: 'idle' } };
     this.entries.set(id, e);
     return e;
   }
 
-  apply(id: string, ops: Op[]): ApplyResult {
+  private evictIfNeeded(): void {
+    if (this.entries.size < MAX_OPEN_BOARDS) return;
+    for (const [candId, cand] of this.entries) {
+      if (this.entries.size < MAX_OPEN_BOARDS) break;
+      if (this.isActive?.(candId)) continue;
+      try {
+        this.save(candId);
+      } catch (err) {
+        console.error(`[specboard] could not save board '${candId}' before evicting: ${(err as NodeJS.ErrnoException).code ?? (err as Error).name}`);
+        continue;
+      }
+      if (cand.timer) { clearTimeout(cand.timer); cand.timer = undefined; }
+      this.entries.delete(candId);
+    }
+  }
+
+  apply(id: string, ops: Op[], actor?: ActorRef): ApplyResult {
     const e = this.entry(BoardStore.validId(id));
     if (ops.length === 1 && ops[0]!.op === 'undo') {
       const prev = e.history.pop();
       if (!prev) throw new OpError('nothing to undo');
-      e.board = { ...e.board, ...prev, rev: e.board.rev + 1 };
+      e.board = {
+        ...e.board,
+        sections: prev.sections,
+        nodes: prev.nodes,
+        edges: prev.edges,
+        ...(prev.script !== undefined && e.board.script.length === 0 ? { script: prev.script } : {}),
+        rev: e.board.rev + 1,
+      };
       this.changed(id);
       return { board: e.board, changed: [], removed: [], warnings: ['undone'] };
     }
-    const result = applyOps(e.board, ops); // works on a copy, so the current arrays are never mutated afterwards
-    e.history.push({ sections: e.board.sections, nodes: e.board.nodes, edges: e.board.edges });
+    const result = applyOps(e.board, ops, actor); // works on a copy, so the current arrays are never mutated afterwards
+    const includesClear = ops.some((o) => o.op === 'clear');
+    e.history.push({
+      sections: e.board.sections,
+      nodes: e.board.nodes,
+      edges: e.board.edges,
+      ...(includesClear ? { script: e.board.script } : {}),
+    });
     if (e.history.length > LIMITS.maxHistory) e.history.shift();
     e.board = result.board;
     this.changed(id);
@@ -114,32 +155,46 @@ export class BoardStore extends EventEmitter {
       const refs = [...(s.show ?? []), ...(s.cues ?? []).flatMap((c) => ('target' in c ? [c.target].flat() : []))];
       for (const r of refs) if (!resolveRefs(b, r).size) warnings.push(`step '${s.id}': '${r}' matches nothing on the board yet`);
     }
-    b.script = next;
-    b.rev += 1;
+    e.board = { ...b, script: next, rev: b.rev + 1 };
     if (mode === 'replace') e.playback = { stepId: null, status: 'idle' };
     if (mode === 'replace_from') e.playback = { stepId: kept.length ? kept[kept.length - 1]!.id : null, status: 'paused' };
     this.changed(id, mode !== 'append');
     return { warnings, steps: next.length };
   }
 
-  addLog(id: string, role: LogEntry['role'], text: string, extra: Partial<Pick<LogEntry, 'stepId' | 'via'>> = {}): LogEntry {
+  addLog(
+    id: string,
+    role: LogEntry['role'],
+    text: string,
+    extra: Partial<Pick<LogEntry, 'stepId' | 'via' | 'actor' | 'origin' | 'to' | 'replyToSeq'>> = {},
+  ): LogEntry {
     const e = this.entry(BoardStore.validId(id));
-    const entry: LogEntry = { id: e.board.nextLogId++, role, text, ts: Date.now(), ...extra };
-    e.board.log.push(entry);
-    if (e.board.log.length > LIMITS.maxLog) e.board.log.splice(0, e.board.log.length - LIMITS.maxLog);
+    const origin = role === 'agent' ? 'agent' : (extra.origin ?? (extra.actor ? originFor(extra.actor) : 'host'));
+    const entry: LogEntry = { id: e.board.nextLogId, role, text, ts: Date.now(), ...extra, origin };
+    const nextLog = [...e.board.log, entry];
+    if (nextLog.length > LIMITS.maxLog) nextLog.splice(0, nextLog.length - LIMITS.maxLog);
+    e.board = { ...e.board, log: nextLog, nextLogId: e.board.nextLogId + 1 };
     this.changed(id);
     return entry;
   }
 
-  /** Positions changed by the user dragging nodes in the page. They become pinned. */
-  moveNodes(id: string, moves: { id: string; x: number; y: number }[]): string[] {
+  /** Positions changed by the user dragging nodes in the page. Preserves sticky provenance and updatedAtRev. */
+  moveNodes(id: string, moves: { id: string; x: number; y: number }[], _actor?: ActorRef): string[] {
     const e = this.entry(BoardStore.validId(id));
+    const nextNodes = [...e.board.nodes];
     const moved: string[] = [];
     for (const m of moves) {
-      const n = e.board.nodes.find((x) => x.id === m.id);
-      if (n && Number.isFinite(m.x) && Number.isFinite(m.y)) { n.x = Math.round(m.x); n.y = Math.round(m.y); moved.push(n.id); }
+      const idx = nextNodes.findIndex((x) => x.id === m.id);
+      if (idx >= 0 && Number.isFinite(m.x) && Number.isFinite(m.y)) {
+        const cur = nextNodes[idx]!;
+        nextNodes[idx] = { ...cur, x: Math.round(m.x), y: Math.round(m.y) };
+        moved.push(cur.id);
+      }
     }
-    if (moved.length) { e.board.rev += 1; this.changed(id); }
+    if (moved.length) {
+      e.board = { ...e.board, nodes: nextNodes, rev: e.board.rev + 1 };
+      this.changed(id);
+    }
     return moved;
   }
 

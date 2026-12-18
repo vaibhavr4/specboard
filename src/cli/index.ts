@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // specboard CLI: for humans, and for agent harnesses that have a shell but no MCP.
 import { readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { callRemote, ensureDaemon, knownPort, launchUrl, verifiedHealth } from '../client/api.js';
+import { callRemote, ensureDaemon, knownPort, launchUrl, roomRequest, verifiedHealth } from '../client/api.js';
 import { KOKORO, KokoroError, declineKokoro, realDeps, savedKokoro, setupKokoro, startKokoro, statusKokoro, stopKokoro } from './kokoro.js';
 import { dataDir } from '../daemon/config.js';
 import { loadToken } from '../daemon/security.js';
@@ -13,7 +14,14 @@ const HELP = `specboard - live whiteboard + voice presenter for AI agents
 
   specboard daemon start|stop|status      manage the background daemon  (start --foreground to run in this terminal)
   specboard open [board] [--print-url]    open the board in your browser (--print-url prints a single-use link that expires in 60 s)
-  specboard call <tool> [--board id] [--args '<json>' | --file path | -]
+  specboard share [board] [--relay url] [--role editor|commenter|viewer] [--moderated] [--audio captions|host_audio] [--single-use] [--print-link] [--force]
+                                          share a board in a multi-user room (end-to-end encrypted against a passive relay; self-host for full trust)
+  specboard invite [board] [--role editor|commenter|viewer] [--single-use] [--ttl minutes] [--print-link]
+                                          mint an additional invite link for a shared board
+  specboard unshare [board]               stop sharing a board and close its multi-user room
+  specboard relay start [--port 4780] [--host 127.0.0.1] [--public-host host] [--trust-proxy]
+                                          run the stateless relay (end-to-end encrypted against a passive relay; self-host for full trust)
+  specboard call <tool> [--board id] [--no-events] [--args '<json>' | --file path | -]
                                           call any tool: ${TOOLS.map((t) => t.name).join(', ')}
   specboard events [board] [--wait 20]    wait for the user's next question/event
   specboard snapshot [board] --out f.png  save a PNG of the board
@@ -31,6 +39,10 @@ async function main(): Promise<void> {
   switch (cmd) {
     case 'daemon': return daemon(rest);
     case 'open': return open(rest);
+    case 'share': return share(rest);
+    case 'invite': return invite(rest);
+    case 'unshare': return unshare(rest);
+    case 'relay': return relay(rest);
     case 'call': return call(rest);
     case 'events': return events(rest);
     case 'snapshot': return snapshot(rest);
@@ -122,6 +134,205 @@ async function open(argv: string[]): Promise<void> {
   if (values['print-url']) console.log(`${await launchUrl(res.url)}\n(single-use link, valid for 60 seconds)`);
 }
 
+function formatShareUrl(shareUrl: string, printLink: boolean): { displayUrl: string; redacted: boolean } {
+  if (!shareUrl || process.stdout.isTTY || printLink) {
+    return { displayUrl: shareUrl, redacted: false };
+  }
+  const hashIdx = shareUrl.indexOf('#');
+  const base = hashIdx >= 0 ? shareUrl.slice(0, hashIdx) : shareUrl;
+  return {
+    displayUrl: `${base}#k=[redacted-run-in-terminal-or-pass---print-link]`,
+    redacted: true,
+  };
+}
+
+function parseTtlMinutes(raw: string | undefined): number | undefined {
+  if (raw === undefined) return undefined;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 1 || n > 1440) {
+    throw new Error(`invalid --ttl '${raw}' (expected 1-1440 minutes)`);
+  }
+  return Math.floor(n);
+}
+
+async function share(argv: string[]): Promise<void> {
+  const { values, positionals } = parseArgs({
+    args: argv,
+    options: {
+      relay: { type: 'string' },
+      role: { type: 'string' },
+      moderated: { type: 'boolean' },
+      audio: { type: 'string' },
+      'single-use': { type: 'boolean' },
+      'print-link': { type: 'boolean' },
+      force: { type: 'boolean' },
+      ttl: { type: 'string' },
+    },
+    allowPositionals: true,
+  });
+  const board = positionals[0] ?? 'main';
+  const role = values.role ?? 'editor';
+  if (role !== 'editor' && role !== 'commenter' && role !== 'viewer') {
+    throw new Error(`invalid --role '${role}' (expected editor, commenter, or viewer)`);
+  }
+  const audioMode = values.audio ?? 'captions';
+  if (audioMode !== 'captions' && audioMode !== 'host_audio') {
+    throw new Error(`invalid --audio '${audioMode}' (expected captions or host_audio)`);
+  }
+  const ttlMinutes = parseTtlMinutes(values.ttl);
+  const mode = values.moderated ? 'moderated' : 'team';
+  const relayUrl = values.relay ?? process.env.SPECBOARD_RELAY_URL;
+  const body: Record<string, unknown> = { role, mode, audioMode };
+  if (relayUrl) body.relayUrl = relayUrl;
+  if (values['single-use']) body.singleUse = true;
+  if (values.force) body.force = true;
+  if (ttlMinutes !== undefined) body.ttlMinutes = ttlMinutes;
+
+  let res: Record<string, any>;
+  try {
+    res = await roomRequest('POST', `/api/rooms/${encodeURIComponent(board)}/share`, body);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/\b(?:dlp|secret|runtime_secret|private_key_pem)\b/i.test(msg)) {
+      const ruleMatch = /\b(?:rule(?:\s+class)?[:\s=]+|matched\s+|class[:\s=]+)([a-z0-9_]+)/i.exec(msg)
+        ?? /\(([a-z][a-z0-9_]{2,})\)/.exec(msg);
+      console.error(`specboard share blocked: board '${board}' matched outbound secret DLP.`);
+      console.error(`  Reason:     ${msg}`);
+      if (ruleMatch?.[1]) console.error(`  Rule class: ${ruleMatch[1]}`);
+      console.error('  Remove the secret from the board, or re-run with --force if this is a false positive.');
+      process.exitCode = 1;
+      return;
+    }
+    throw err;
+  }
+
+  const shareUrl = String(res.shareUrl ?? res.room?.shareUrl ?? res.invite?.shareUrl ?? '');
+  const actualRole = String(res.role ?? res.invite?.role ?? role);
+  const actualMode = String(res.mode ?? res.room?.mode ?? mode);
+  const actualAudio = String(res.audioMode ?? res.room?.audioMode ?? audioMode);
+  const singleUse = Boolean(res.invite?.singleUse ?? values['single-use']);
+  const { displayUrl, redacted } = formatShareUrl(shareUrl, !!values['print-link']);
+
+  console.log(`Shared board '${board}'`);
+  if (displayUrl) console.log(`  Share URL:  ${displayUrl}`);
+  console.log(`  Role:       ${actualRole}`);
+  console.log(`  Mode:       ${actualMode}`);
+  console.log(`  Audio:      ${actualAudio}`);
+  if (singleUse) console.log('  Single-use: yes');
+  if (redacted) {
+    console.log('');
+    console.log('Note: Full invite links containing #k= room keys are only printed to an interactive terminal');
+    console.log('      (or with --print-link) to prevent secret leakage into agent transcripts and logs.');
+  }
+  console.log('');
+  console.log('Security notice:');
+  console.log('  - Rooms are end-to-end encrypted against a passive relay (self-host for full trust).');
+  console.log(`  - Anyone with the full link holds the E2EE room key (#k=) and can join as '${actualRole}'.`);
+  console.log('  - Do NOT run your coding harness in auto-approve or --dangerously-skip-permissions mode');
+  console.log('    while sharing with guests: remote messages enter the agent context as untrusted feedback.');
+  console.log('  - Pass --moderated to hold remote guest messages and edits in the Host inbox for approval.');
+}
+
+async function invite(argv: string[]): Promise<void> {
+  const { values, positionals } = parseArgs({
+    args: argv,
+    options: {
+      role: { type: 'string' },
+      'single-use': { type: 'boolean' },
+      'print-link': { type: 'boolean' },
+      ttl: { type: 'string' },
+    },
+    allowPositionals: true,
+  });
+  const board = positionals[0] ?? 'main';
+  const role = values.role ?? 'editor';
+  if (role !== 'editor' && role !== 'commenter' && role !== 'viewer') {
+    throw new Error(`invalid --role '${role}' (expected editor, commenter, or viewer)`);
+  }
+  const ttlMinutes = parseTtlMinutes(values.ttl);
+  const body: Record<string, unknown> = { role };
+  if (values['single-use']) body.singleUse = true;
+  if (ttlMinutes !== undefined) body.ttlMinutes = ttlMinutes;
+
+  const res = await roomRequest('POST', `/api/rooms/${encodeURIComponent(board)}/invites`, body);
+  const inv = (res.invite ?? res) as { id?: string; role?: string; shareUrl?: string; singleUse?: boolean };
+  const shareUrl = String(inv.shareUrl ?? '');
+  const actualRole = String(inv.role ?? role);
+  const singleUse = Boolean(inv.singleUse ?? values['single-use']);
+  const { displayUrl, redacted } = formatShareUrl(shareUrl, !!values['print-link']);
+
+  console.log(`Created invite for board '${board}'`);
+  if (inv.id) console.log(`  Invite ID:  ${inv.id}`);
+  if (displayUrl) console.log(`  Share URL:  ${displayUrl}`);
+  console.log(`  Role:       ${actualRole}`);
+  if (singleUse) console.log('  Single-use: yes');
+  if (redacted) {
+    console.log('');
+    console.log('Note: Full invite links containing #k= room keys are only printed to an interactive terminal');
+    console.log('      (or with --print-link) to prevent secret leakage into agent transcripts and logs.');
+  }
+}
+
+async function unshare(argv: string[]): Promise<void> {
+  const { positionals } = parseArgs({ args: argv, allowPositionals: true });
+  const board = positionals[0] ?? 'main';
+  await roomRequest('POST', `/api/rooms/${encodeURIComponent(board)}/unshare`);
+  console.log(`Stopped sharing board '${board}'.`);
+}
+
+async function relay(argv: string[]): Promise<void> {
+  const [sub, ...more] = argv;
+  if (sub !== 'start') {
+    console.log(HELP);
+    process.exitCode = 1;
+    return;
+  }
+  const { values } = parseArgs({
+    args: more,
+    options: {
+      port: { type: 'string' },
+      host: { type: 'string' },
+      'public-host': { type: 'string' },
+      'web-root': { type: 'string' },
+      'trust-proxy': { type: 'boolean' },
+    },
+  });
+  const port = values.port === undefined ? Number(process.env.SPECBOARD_RELAY_PORT ?? 4780) : Number(values.port);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error(`invalid --port '${values.port}'`);
+  }
+  const host = values.host ?? process.env.SPECBOARD_RELAY_HOST ?? '127.0.0.1';
+  const publicHost = values['public-host'] ?? process.env.SPECBOARD_RELAY_PUBLIC_HOST;
+  const webRoot = values['web-root'] ?? process.env.SPECBOARD_RELAY_WEB_ROOT;
+  const trustProxy = values['trust-proxy'] ?? (process.env.SPECBOARD_RELAY_TRUST_PROXY === '1');
+
+  const here = dirname(fileURLToPath(import.meta.url));
+  const relayEntry = join(here, '..', '..', 'packages', 'relay', 'dist', 'server.js');
+  if (!existsSync(relayEntry)) {
+    throw new Error(`relay server not found at ${relayEntry}; run: npm run build:relay`);
+  }
+  const mod = (await import(pathToFileURL(relayEntry).href)) as {
+    startRelay: (opts: { host?: string; port?: number; publicHost?: string; webRoot?: string; trustProxy?: boolean }) => Promise<{
+      host: string;
+      port: number;
+      close(): Promise<void>;
+    }>;
+  };
+  const srv = await mod.startRelay({
+    host,
+    port,
+    ...(publicHost ? { publicHost } : {}),
+    ...(webRoot ? { webRoot } : {}),
+    ...(trustProxy ? { trustProxy: true } : {}),
+  });
+  console.log(`[specboard-relay] listening on http://${srv.host}:${srv.port}`);
+  const shutdown = () => {
+    srv.close().finally(() => process.exit(0));
+  };
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
+}
+
 async function readArgs(values: { args?: string; file?: string }, positionals: string[]): Promise<unknown> {
   if (values.args) return JSON.parse(values.args);
   if (values.file) return JSON.parse(readFileSync(values.file, 'utf8'));
@@ -133,7 +344,7 @@ async function readStdin(): Promise<string> {
   for await (const c of process.stdin) chunks.push(c as Buffer);
   return Buffer.concat(chunks).toString('utf8');
 }
-const callOptions = { board: { type: 'string' }, args: { type: 'string' }, file: { type: 'string' }, wait: { type: 'string' }, out: { type: 'string' } } as const;
+const callOptions = { board: { type: 'string' }, args: { type: 'string' }, file: { type: 'string' }, wait: { type: 'string' }, out: { type: 'string' }, 'no-events': { type: 'boolean' } } as const;
 
 async function call(argv: string[]): Promise<void> {
   const { values, positionals } = parseArgs({ args: argv, options: callOptions, allowPositionals: true });
@@ -141,7 +352,11 @@ async function call(argv: string[]): Promise<void> {
   if (!name) { console.log(HELP); process.exitCode = 1; return; }
   const args = (await readArgs(values, positionals.slice(1))) as Record<string, unknown>;
   if (values.board) args.board = values.board;
-  const { ok: _ok, image, ...res } = await callRemote(name.startsWith('board_') ? name : `board_${name}`, args);
+  const { ok: _ok, image, ...res } = await callRemote(
+    name.startsWith('board_') ? name : `board_${name}`,
+    args,
+    { events: !values['no-events'] },
+  );
   if (image) res.image = `[png ${res.bytes} bytes; use 'specboard snapshot' to save it]`;
   console.log(JSON.stringify(res, null, 2));
 }

@@ -23,6 +23,7 @@ const daemon = await startDaemon({
   webRoot: process.env.SPECBOARD_WEB_ROOT ?? resolve(here, '../../web/dist'),
   webhook: webhookUrl ? { url: webhookUrl, token: webhookToken } : undefined,
   devOrigin: process.env.SPECBOARD_DEV_ORIGIN,
+  relayUrl: process.env.SPECBOARD_RELAY_URL,
 });
 
 const info = join(dir, 'daemon.json');

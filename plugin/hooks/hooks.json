@@ -1,5 +1,5 @@
 {
-  "description": "Fetch the specboard app ahead of the MCP server's first start",
+  "description": "Fetch the specboard app ahead of the MCP server's first start and guard tools during active multi-user rooms",
   "hooks": {
     "SessionStart": [
       {
@@ -8,6 +8,18 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/launcher.mjs\" --prefetch",
             "timeout": 300
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit|Read|Grep|Glob|WebFetch|WebSearch|Task|Agent|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/security-guard.mjs\"",
+            "timeout": 10
           }
         ]
       }
